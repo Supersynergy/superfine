@@ -1,8 +1,8 @@
-.TH HYPERFINE 1
+.TH SUPERFINE 1
 .SH NAME
-hyperfine \- command\-line benchmarking tool
+superfine \- command\-line benchmarking tool
 .SH SYNOPSIS
-.B hyperfine
+.B superfine
 .RB [ \-hVNS ]
 .RB [ \-\-ignore\-failure[=MODE] ]
 .RB [ \-\-warmup
@@ -101,7 +101,7 @@ limit.
 \fB\-r\fR, \fB\-\-runs\fR \fINUM\fP
 .IP
 Perform exactly \fINUM\fP runs for each command. If this option is not specified,
-\fBhyperfine\fR automatically determines the number of runs.
+\fBsuperfine\fR automatically determines the number of runs.
 .HP
 \fB\-s\fR, \fB\-\-setup\fR \fICMD...\fP
 .IP
@@ -142,7 +142,7 @@ string '{\fIVAR\fP}' in each command by the current parameter value.
 .RS
 Example:
 .RS
-\fBhyperfine\fR \fB\-\-prepare\fR 'make clean' \fB\-P\fR threads 1 8 'make \-j {threads}'
+\fBsuperfine\fR \fB\-\-prepare\fR 'make clean' \fB\-P\fR threads 1 8 'make \-j {threads}'
 .RE
 .RE
 .IP
@@ -154,7 +154,7 @@ arithmetic.
 .RS
 Example:
 .RS
-\fBhyperfine\fR \fB\-\-shell=bash\fR \fB\-P\fR size 0 3 'sleep $((2**{size}))'
+\fBsuperfine\fR \fB\-\-shell=bash\fR \fB\-P\fR size 0 3 'sleep $((2**{size}))'
 .RE
 .RE
 .IP
@@ -171,7 +171,7 @@ range \fIMIN..MAX\fP in steps of \fIDELTA\fP, which must be positive.
 .RS
 Example:
 .RS
-\fBhyperfine\fR \fB\-P\fR delay 0.3 0.7 \fB\-D\fR 0.2 'sleep {delay}'
+\fBsuperfine\fR \fB\-P\fR delay 0.3 0.7 \fB\-D\fR 0.2 'sleep {delay}'
 .RE
 .RE
 .IP
@@ -185,7 +185,7 @@ Replaces the string '{\fIVAR\fP}' in each command by the current parameter value
 .RS
 Example:
 .RS
-\fBhyperfine\fR \fB\-L\fR compiler g++,clang++ '{compiler} \-O2 main.cpp'
+\fBsuperfine\fR \fB\-L\fR compiler g++,clang++ '{compiler} \-O2 main.cpp'
 .RE
 .RE
 .IP
@@ -202,7 +202,7 @@ but no shell expansion, e.g. \fB\-\-env\fR 'OMP_NUM_THREADS=8 CFLAGS="\-O3 \-mar
 Specify once for all commands or once per benchmark command, like \fB\-\-prepare\fR.
 Use an empty string for no overrides. Values can contain parameter placeholders.
 .IP
-For example, \fBhyperfine \-P threads 1 8 \-\-env\fR 'OMP_NUM_THREADS={threads}' 'my_command'
+For example, \fBsuperfine \-P threads 1 8 \-\-env\fR 'OMP_NUM_THREADS={threads}' 'my_command'
 benchmarks 'my_command' with OMP_NUM_THREADS ranging from 1 to 8.
 .HP
 \fB\-\-shell\fR \fISHELL\fP
@@ -268,7 +268,7 @@ unit.
 .RS
 Example:
 .RS
-\fBhyperfine\fR \fB\-\-metrics\fR memory_peak_resident:MiB,time_wall_clock:ms,instructions:B './baseline' './candidate'
+\fBsuperfine\fR \fB\-\-metrics\fR memory_peak_resident:MiB,time_wall_clock:ms,instructions:B './baseline' './candidate'
 .RE
 .RE
 .HP
@@ -367,14 +367,14 @@ Print version
 Basic benchmark of 'find . -name todo.txt':
 .RS
 .nf
-\fBhyperfine\fR 'find . -name todo.txt'
+\fBsuperfine\fR 'find . -name todo.txt'
 .fi
 .RE
 .LP
 Perform benchmarks for 'sleep 0.2' and 'sleep 3.2' with a minimum 5 runs each:
 .RS
 .nf
-\fBhyperfine\fR \fB\-\-min\-runs\fR 5 'sleep 0.2' 'sleep 3.2'
+\fBsuperfine\fR \fB\-\-min\-runs\fR 5 'sleep 0.2' 'sleep 3.2'
 .fi
 .RE
 .LP
@@ -382,21 +382,21 @@ Perform a benchmark of 'grep' with a warm disk cache by executing 3 runs up fron
 of the measurement: 
 .RS
 .nf
-\fBhyperfine\fR \fB\-S\fR \fB\-\-warmup\fR 3 'grep -R TODO *'
+\fBsuperfine\fR \fB\-S\fR \fB\-\-warmup\fR 3 'grep -R TODO *'
 .fi
 .RE
 .LP
 Export the results of a parameter scan benchmark to a markdown table: 
 .RS
 .nf
-\fBhyperfine\fR \fB\-\-export\-markdown\fR output.md \fB\-\-parameter-scan\fR time 1 5 'sleep {time}'
+\fBsuperfine\fR \fB\-\-export\-markdown\fR output.md \fB\-\-parameter-scan\fR time 1 5 'sleep {time}'
 .fi
 .RE
 .LP
 Demonstrate when each of \fB\-\-setup\fR, \fB\-\-prepare\fR, \fB\-\-conclude\fR, \fIcmd\fP and \fB\-\-cleanup\fR will run:
 .RS
 .nf
-\fBhyperfine\fR \fB\-L\fR n 1,2 \fB\-r\fR 2 \fB\-\-show-output\fR \\
+\fBsuperfine\fR \fB\-L\fR n 1,2 \fB\-r\fR 2 \fB\-\-show-output\fR \\
 	\fB\-\-setup\fR 'echo setup n={n}' \\
 	\fB\-\-prepare\fR 'echo prepare={n}' \\
 	\fB\-\-conclude\fR 'echo conclude={n}' \\
@@ -404,9 +404,38 @@ Demonstrate when each of \fB\-\-setup\fR, \fB\-\-prepare\fR, \fB\-\-conclude\fR,
 	'echo command n={n}'
 .fi
 .RE
-.SH AUTHOR
+.SH ANALYSIS COMMANDS
+Use superfine COMMAND --help for complete options.
+.TP
+.B batch
+Group input items into direct calls, optionally verifying identical stdout.
+.TP
+.B race
+Alternate direct commands, compare stdout and estimate median changes.
+.TP
+.B sweep
+Stream integer variants to a locked, resumable JSONL checkpoint.
+.TP
+.B session
+Measure line-oriented requests in one worker process.
+.TP
+.B http
+Time bounded GET requests with curl.
+.TP
+.B score
+Evaluate ranked results against relevance judgments.
+.TP
+.B tune
+Select a configuration on training queries and validate it on a holdout.
+.TP
+.B compare
+Check two saved race reports for regressions.
+.TP
+.B mcp
+Expose one user-selected report as a read-only stdio tool.
+.SH AUTHORS
 .LP
-David Peter <mail@david-peter.de>
+Supersynergy. Based on Hyperfine by David Peter and contributors.
 .LP
 Source, bug tracker, and additional information can be found on GitHub:
-.I https://github.com/sharkdp/hyperfine
+.I https://github.com/Supersynergy/superfine

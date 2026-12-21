@@ -1,0 +1,4 @@
+{"query":"compression","split":"train","config":"quick","ms":8,"relevance":{"zstd":3,"brotli":2},"results":[{"id":"gzip","source":"A"},{"id":"zstd","source":"B","at_ms":6},{"id":"zstd","source":"B"}]}
+{"query":"compression","split":"train","config":"ranked","ms":14,"relevance":{"zstd":3,"brotli":2},"results":[{"id":"zstd","source":"B","at_ms":4},{"id":"brotli","source":"C"}]}
+{"query":"storage","split":"holdout","config":"quick","ms":7,"relevance":{"sqlite":3,"duckdb":2},"results":[{"id":"sqlite","source":"D"}]}
+{"query":"storage","split":"holdout","config":"ranked","ms":15,"relevance":{"sqlite":3,"duckdb":2},"results":[{"id":"sqlite","source":"D","at_ms":5},{"id":"duckdb","source":"E"}]}

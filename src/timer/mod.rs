@@ -62,8 +62,17 @@ fn discard(output: ChildStdout) {
 
 /// Execute the given command and return a timing summary
 pub fn execute_and_measure(
+    command: Command,
+    collect_hardware_counters: bool,
+) -> Result<Measurement> {
+    measure_with_io(command, collect_hardware_counters, &mut None, None)
+}
+
+pub(crate) fn measure_with_io(
     mut command: Command,
     _collect_hardware_counters: bool,
+    _blocks: &mut Option<(u64, u64)>,
+    capture: Option<(&mut Vec<u8>, u64)>,
 ) -> Result<Measurement> {
     #[cfg(target_os = "linux")]
     let counters = _collect_hardware_counters.then(linux_counters::CounterGroup::new);
@@ -89,7 +98,17 @@ pub fn execute_and_measure(
 
     if let Some(output) = child.stdout.take() {
         // Handle CommandOutputPolicy::Pipe
-        discard(output);
+        if let Some((buf, limit)) = capture {
+            let result = output.take(limit + 1).read_to_end(buf);
+            if result.is_err() || buf.len() as u64 > limit {
+                let _ = child.kill();
+                let _ = child.wait();
+                result?;
+                anyhow::bail!("stdout exceeded the capture limit");
+            }
+        } else {
+            discard(output);
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -103,6 +122,10 @@ pub fn execute_and_measure(
         } else {
             (None, Default::default())
         };
+    #[cfg(not(windows))]
+    let (time_user, time_system, memory_peak_resident, exit_status) =
+        cpu_timer.stop(child, _blocks)?;
+    #[cfg(windows)]
     let (time_user, time_system, memory_peak_resident, exit_status) = cpu_timer.stop(child)?;
     #[cfg(target_os = "macos")]
     let time_wall_clock = time_wall_clock.unwrap_or_else(|| wallclock_timer.stop());

@@ -65,6 +65,7 @@ struct ExporterWithTarget {
 /// Handles the management of multiple file exporters.
 pub struct ExportManager {
     exporters: Vec<ExporterWithTarget>,
+    json_file: Option<json::Snapshot<File>>,
     json_lines: Option<(JsonExporter, io::BufWriter<File>)>,
     metrics: Vec<MetricSelection>,
 }
@@ -73,9 +74,11 @@ impl ExportManager {
     /// Build the ExportManager that will export the results specified
     /// in the given ArgMatches
     pub fn from_cli_arguments(matches: &ArgMatches, metrics: &[MetricSelection]) -> Result<Self> {
+        validate_targets(matches)?;
         let mut export_manager = Self {
             exporters: vec![],
             json_lines: None,
+            json_file: None,
             metrics: metrics.to_vec(),
         };
         {
@@ -101,6 +104,18 @@ impl ExportManager {
 
     /// Add an additional exporter to the ExportManager
     pub fn add_exporter(&mut self, export_type: ExportType, filename: &str) -> Result<()> {
+        if matches!(export_type, ExportType::Json)
+            && filename != "-"
+            && std::fs::metadata(filename).map_or_else(
+                |e| e.kind() == std::io::ErrorKind::NotFound,
+                |m| m.is_file(),
+            )
+        {
+            let file = File::create(filename)
+                .with_context(|| format!("Could not create export file '{filename}'"))?;
+            self.json_file = Some(json::Snapshot::new(file));
+            return Ok(());
+        }
         let exporter: Box<dyn Exporter> = match export_type {
             ExportType::Asciidoc => Box::<AsciidocExporter>::default(),
             ExportType::Csv => Box::<CsvExporter>::default(),
@@ -123,11 +138,16 @@ impl ExportManager {
         Ok(())
     }
 
-    pub fn streams_json_lines_only(&self) -> bool {
-        self.json_lines.is_some() && self.exporters.is_empty()
+    pub fn needs_snapshot(&self) -> bool {
+        !self.exporters.is_empty()
     }
 
-    pub fn write_json_line(&mut self, result: &BenchmarkResult) -> Result<()> {
+    pub fn write_record(&mut self, result: &BenchmarkResult) -> Result<()> {
+        if let Some(snapshot) = &mut self.json_file {
+            snapshot
+                .append(result, &self.metrics)
+                .context("Failed to update JSON snapshot")?;
+        }
         if let Some((exporter, writer)) = &mut self.json_lines {
             exporter
                 .write_line(writer, result, &self.metrics)
@@ -174,4 +194,90 @@ fn write_to_file(filename: &str, content: &[u8]) -> Result<()> {
         .open(filename)?;
     file.write_all(content)
         .with_context(|| format!("Failed to export results to '{filename}'"))
+}
+// Check aliases before creating *any* files. Canonicalizing the parent also
+// covers a target that does not yet exist. On Unix check hard links by inode.
+fn validate_targets(matches: &ArgMatches) -> Result<()> {
+    use std::path::Path;
+    let mut paths = Vec::new();
+    for flag in [
+        "export-json",
+        "export-json-lines",
+        "export-csv",
+        "export-asciidoc",
+        "export-markdown",
+        "export-orgmode",
+    ] {
+        let Some(value) = matches.get_one::<String>(flag) else {
+            continue;
+        };
+        if value == "-" {
+            continue;
+        }
+        let path = Path::new(value);
+        let canonical = match path.canonicalize() {
+            Ok(p) => p,
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                parent
+                    .canonicalize()?
+                    .join(path.file_name().context("missing export file name")?)
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let identity = file_identity(&canonical);
+        for (prev, name, id) in &paths {
+            let aliases = &canonical == name || (identity.is_some() && &identity == id);
+            #[cfg(any(windows, target_os = "macos"))]
+            let aliases = aliases
+                || canonical
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&std::path::PathBuf::as_path(name).to_string_lossy());
+            anyhow::ensure!(
+                !aliases,
+                "--{prev} and --{flag} must use different output files"
+            );
+        }
+        paths.push((flag, canonical, identity));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn file_identity(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    path.metadata().ok().map(|m| (m.dev(), m.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .read(true)
+        .open(path)
+        .ok()?;
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: the file outlives the call; success initializes the output record.
+    let info = unsafe {
+        if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
+            return None;
+        }
+        info.assume_init()
+    };
+    Some((
+        u64::from(info.dwVolumeSerialNumber),
+        u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow),
+    ))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn file_identity(_: &std::path::Path) -> Option<(u64, u64)> {
+    None
 }

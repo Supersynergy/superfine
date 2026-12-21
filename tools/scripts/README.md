@@ -1,4 +1,4 @@
-This folder contains scripts that can be used in combination with hyperfine's `--export-json` option.
+This folder contains scripts that can be used in combination with superfine's `--export-json` option.
 
 ### Run directly from GitHub
 
@@ -6,8 +6,8 @@ Install [`uv`](https://docs.astral.sh/uv/getting-started/installation/), then
 run one of the scripts:
 
 ```bash
-hyperfine 'sleep 0.020' 'sleep 0.021' 'sleep 0.022' --export-json sleep.json
-uvx --from 'git+https://github.com/sharkdp/hyperfine' \
+superfine 'sleep 0.020' 'sleep 0.021' 'sleep 0.022' --export-json sleep.json
+uvx --from 'git+https://github.com/Supersynergy/superfine#subdirectory=tools' \
   plot_whisker sleep.json
 ```
 
@@ -24,10 +24,10 @@ Replace `plot_whisker` with any of the following commands.
 | `welch_ttest` | Compare two benchmarks using Welch's t-test |
 
 By default, the plotting and analysis scripts use the metric that was selected
-first in the actual hyperfine run (`--metrics` option).
+first in the actual superfine run (`--metrics` option).
 Use `--metric` to select another metric:
 
 ```bash
-uvx --from 'git+https://github.com/sharkdp/hyperfine' \
+uvx --from 'git+https://github.com/Supersynergy/superfine#subdirectory=tools' \
   plot_histogram benchmark.json --metric instructions
 ```

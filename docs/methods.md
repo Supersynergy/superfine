@@ -1,0 +1,95 @@
+# From measurements to a decision
+
+![An optical instrument separating a tangled signal into parallel traces](assets/method.png)
+
+## Two ways to time a command
+
+Use `superfine 'your command'` for Hyperfine-style benchmarks, shell hooks, platform counters, CSV, JSON, or markup exports. The [classic guide](reference/commands.md) lists the available counters. Use `race` for direct, interleaved commands with uncertainty estimates. It takes quoted argument lists, not shell expressions. To time a program named like a subcommand, use `superfine -- 'race'`.
+
+```sh
+superfine race -r 24 --check 'printf hello' 'sh -c "printf hello"'
+superfine race --min-runs 12 --max-runs 96 --precision 5 --budget-ms 5000 'git status --short'
+```
+
+- **Order.** In a two-command race, consecutive rounds use AB, BA, AB, BA. With more commands, each pair reverses, then rotates the starting position. Reports keep the input order. A nonzero exit aborts the comparison.
+- **Preflight.** `--check` compares up to 8 MiB of stdout byte for byte in separate unmeasured executions. It does not check stderr, artifacts or side effects. An empty output match does not establish semantic equivalence. Benchmarks repeat commands: use safe, idempotent workloads.
+- **First run.** One excluded warmup per command is the default. `first_warmup_ms` is the first such invocation, not a claim that the OS cache was cold. Set `-w 0` to skip warmup. Any preflight runs first.
+- **Stopping.** `-r N` fixes the sample count (1–1,000). Otherwise, planned checks double from the minimum through the maximum: by default 12, 24, 48, 96. A precision stop requires both median interval endpoints to lie within the requested relative distance of the median for **every** command. This is not a precision guarantee on their difference. The time budget applies after the minimum, between full rounds. It doesn't kill commands. An unscheduled budget stop suppresses intervals and verdicts.
+- **Tails.** Median is the midpoint of the two center observations for even samples. p90, p95 and p99 use nearest rank. Below 100 observations the report sets `sparse_tail`; even 100 is a thin basis for p99. Keep outliers visible.
+
+### What the interval means
+
+For sorted samples x₁…xₙ, use the largest k with P[Binomial(n, ½) < k] ≤ α/2. The interval is [xₖ, xₙ₊₁₋ₖ]. No qualifying k means no interval. In a race of C commands and L planned looks, α = 0.05 / ((2C − 1) × L). This allocates a 5% family error budget across individual medians, comparisons and planned looks by a union bound. Serial correlation, drift, shared caches and changing inputs can invalidate independent-sample assumptions. Use fixed samples for confirmatory work.
+
+For each alternative B, pair each round with baseline A. Report the median of 100 × (B/A − 1) and its interval; negative is faster. A zero baseline makes a relative comparison unavailable. The entire interval must clear `--noise-pct` (default 1) to call a change. An interval wholly inside that band means `within_noise`; overlap means `inconclusive`. A point estimate alone never produces a win.
+
+The methods differ from [Criterion's bootstrap analysis](https://bheisler.github.io/criterion.rs/book/analysis.html) and [Google Benchmark's random interleaving](https://google.github.io/benchmark/random_interleaving.html). Superfine uses order statistics and deterministic balanced pairs.
+
+### Compare revisions
+
+Run the first command on each revision, changing the filename for the second run. Keep the executable path, machine, inputs, environment, warmup and command order identical. `--git` records HEAD, not uncommitted changes. Outside a checkout, use `--label`.
+
+```sh
+superfine race --git -r 32 --save before.json 'git rev-list --count HEAD'
+# After switching to the revision under test:
+superfine race --git -r 32 --save after.json 'git rev-list --count HEAD'
+superfine compare before.json after.json --noise-pct 3 --fail-on-regression
+```
+
+Separate files are **not** paired. The comparison recomputes median intervals from the raw observations, divides the opposing endpoints, and accounts for both files, all commands and planned looks. Platform family, architecture, command order and warmup must match. These checks cannot establish identical hardware or input. The optional gate exits nonzero on either slower **or inconclusive** results.
+
+## Group inputs without a shell
+
+A command that accepts many items in one call can avoid repeated startup. For **read-only, repeatable** jobs, validate the result first:
+
+```sh
+git rev-list --max-count=12 HEAD > commits.txt
+superfine batch --verify --input commits.txt 'git show --no-patch --format=%H --no-walk=unsorted'
+printf 'src/main.rs\nsrc/cli.rs\n' | superfine batch --verify --input - 'rg --no-config -j 1 -H -c ^ --'
+printf 'docs/examples/rankings.jsonl\n' | superfine batch --input - 'jq -r .config'
+```
+
+- The quoted command is a fixed argument prefix. Each nonempty UTF-8 input line becomes **one** argument, including any spaces. Use `-0` for NUL separators. Inputs are limited to 8 MiB. Prefixes and argument groups must fit 64 KiB on Unix, 12 KiB on Windows. The OS may impose a tighter limit. `--size` caps items per process (default 128, range 1–4,096).
+- Empty input launches nothing. A leading dash is rejected unless the prefix ends with `--` and your program supports that terminator. Use only inputs you trust: individual programs can interpret file names as special directives.
+- `--verify` runs each item separately and again as a group. It withholds stdout unless the bytes match across all groups (8 MiB maximum). It does not check stderr or side effects. Without verification the child writes directly to stdout; a later failure can leave partial output.
+- Not every workload benefits. Programs may add headers, reorder output or combine records when passed several files. Compare sizes on a representative sample and keep a regression check. See the [reproducible measurements](benchmarks/README.md).
+
+## Resources
+
+Race samples include wall and CPU milliseconds, peak resident bytes where supported, and Unix input/output block counts from process accounting (not bytes or physical SSD writes). `--energy-uj PATH` reads a cumulative microjoule counter before and after each run. Its scope is the device or domain behind that file. Unavailable measurements are null; a counter reset or wrap also gives null. This does not isolate a process's energy use.
+
+The `signal` field is a triage hint. CPU/wall ≥ 0.85 gives `high_cpu_share`. Otherwise any block I/O gives `block_io_observed`, CPU/wall below 0.30 gives `mostly_waiting`, and the remainder is `mixed`. These signals are not diagnoses of causation. See [CPU and RSS caveats](reference/commands.md#choosing-metrics-and-units).
+
+## Sessions and HTTP
+
+```sh
+printf 'alpha\nbeta\ngamma\n' > requests.txt
+superfine session --input requests.txt --expect requests.txt 'cat'
+superfine http --jobs 2 -r 6 --timeout-ms 3000 http://127.0.0.1:8080/health
+```
+
+A session starts one worker, writes one line, waits for one flushed line, then repeats. Input and expected output are UTF-8, up to 1,000 lines (<1 MiB per line, 8 MiB per file). Close stdout and exit on EOF. `--expect` enforces exact replies apart from line endings. Missing, extra or late replies fail. `session_ms` includes process startup and shutdown. `first_ms` starts with the first write. `warm_ms` excludes the first response. For custom instrumentation, see [latency inside a session](reference/sessions.md).
+
+Use HTTP only on endpoints you own or are authorized to measure. Each GET launches a fresh `curl` from PATH, without config files, URL expansion or redirects. Only 2xx responses count as successes. `--jobs` accepts 1–8. Response latency and time to first byte come from curl; successful requests per second include process overhead. Downloaded bytes are response body bytes, not total traffic. Proxy environment variables still apply. The report excludes the URL. Any failed request produces a report and a nonzero exit.
+
+## Resumable sweeps
+
+```sh
+superfine sweep --to 20 --key demo-v1 --out trials.jsonl -r 2 'echo {n}'
+superfine sweep --to 20 --key demo-v1 --out trials.jsonl -r 2 --resume 'echo {n}'
+```
+
+The integer range is inclusive. Superfine substitutes `{n}` in each argument as it goes. Only one variant's observations are retained. The first JSONL line is the plan; each succeeding line holds one completed variant. The writer takes an exclusive file lock and syncs each committed record. Resume streams and checks the prefix, rejects changed plans or keys, and recovers an interrupted last line. An interrupted variant may execute again. Use idempotent commands.
+
+**The key is your assertion of input identity.** Include the program revision, dataset fingerprint, relevant environment and configuration. No automatic inspection can detect all input changes. Do not reuse the key for changed inputs. For large one-shot exports without per-record sync, use classic `--export-json-lines` instead. It truncates the file at startup; never point it at a sweep checkpoint.
+
+## Reports and agents
+
+`--json` writes one JSON document. `--save PATH` creates a new file without overwriting existing reports. Classic exports still use schema 2; the analysis commands use `{"schema":"superfine/3","kind":"…","version":"…","data":{…}}`. The [ranking guide](ranking.md) describes the separate observation format.
+
+```sh
+superfine race -r 16 --save report.json 'git --version'
+superfine mcp report.json
+```
+
+The last command waits for an [MCP stdio client](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports). Configure the executable as `superfine` and arguments as `["mcp","/absolute/path/report.json"]`. Initialize, send `notifications/initialized`, then list or call `superfine_report` with `{}`. The server loads one local report at startup. No tool can run commands, fetch URLs or open a client-supplied path. Race and comparison commands are numbered; raw command strings and samples are omitted. Treat configuration names as untrusted text. Only share reports you have reviewed. Never place secrets in command arguments, keys or labels.

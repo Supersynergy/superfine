@@ -21,6 +21,7 @@ pub mod cli;
 pub mod command;
 pub mod error;
 pub mod export;
+mod lab;
 pub mod metric;
 pub mod options;
 pub mod outlier_detection;
@@ -37,6 +38,14 @@ fn run() -> Result<()> {
     colored::control::set_virtual_terminal(true).unwrap();
 
     let cli_arguments = get_cli_arguments(env::args_os());
+    if let Some((name, args)) = cli_arguments.subcommand() {
+        if cli_arguments.ids().any(|key| {
+            cli_arguments.value_source(key.as_str()) == Some(clap::parser::ValueSource::CommandLine)
+        }) {
+            bail!("place '{name}' first; classic benchmark options cannot be combined with a subcommand");
+        }
+        return lab::dispatch(name, args);
+    }
     let mut options = Options::from_cli_arguments(&cli_arguments)?;
     let commands = Commands::from_cli_arguments(&cli_arguments)?;
     options.validate_against_command_list(&commands)?;
@@ -51,7 +60,7 @@ fn run() -> Result<()> {
                 bail!(
                     "Cannot run '{command_line}' directly because it starts with a variable assignment.\n\
                      Use the --env option to set environment variables, for example:\n\n  \
-                       hyperfine --env 'OMP_NUM_THREADS=8 CFLAGS=\"-O3 -march=native\"' 'my_command'\n\n\
+                       superfine --env 'OMP_NUM_THREADS=8 CFLAGS=\"-O3 -march=native\"' 'my_command'\n\n\
                      Alternatively, use -S / --shell=default to run the command in a shell."
                 );
             }

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="542" viewBox="0 0 1280 542" role="img" aria-labelledby="title summary">
+<title id="title">Twelve inputs per job</title>
+<desc id="summary">Median milliseconds. Git 405 to 42, ripgrep 168 to 27, jq 139 to 17. Same outputs in each comparison.</desc>
+<defs>
+ <linearGradient id="glass" x2="1" y2="0.5"><stop stop-color="#0b1628"/><stop offset="1" stop-color="#050913"/></linearGradient>
+ <linearGradient id="active"><stop stop-color="#2885f3"/><stop offset="1" stop-color="#5af6ee"/></linearGradient>
+ <style>text{font-family:Inter,'Helvetica Neue',Arial,sans-serif;fill:#edf5ff}.muted{fill:#a1b5cd;font-size:21px}.mono{font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace;font-size:23px}.name{font-size:29px;font-weight:600}.new{fill:#65f4eb}.old{fill:#bac6d8}</style>
+</defs>
+<rect width="1280" height="542" rx="22" fill="url(#glass)"/>
+<g transform="translate(52 61)">
+ <text font-size="35" font-weight="650">Twelve inputs per job</text>
+ <text class="muted" y="36">Median elapsed time  /  12 paired rounds</text>
+ <rect x="665" y="-10" width="16" height="16" rx="4" fill="#637999"/>
+ <text x="692" y="4" class="muted">12 starts</text>
+ <rect x="904" y="-10" width="16" height="16" rx="4" fill="#5af6ee"/>
+ <text x="931" y="4" class="muted">One start</text>
+</g>
+<path d="M52 127 H1228 M52 471 H1228" stroke="#29394e"/>
+<path d="M258 146v304" stroke="#253447" stroke-dasharray="3 7"/>
+<path d="M424 146v304" stroke="#253447" stroke-dasharray="3 7"/>
+<path d="M590 146v304" stroke="#253447" stroke-dasharray="3 7"/>
+<path d="M756 146v304" stroke="#253447" stroke-dasharray="3 7"/>
+<path d="M922 146v304" stroke="#253447" stroke-dasharray="3 7"/>
+<g transform="translate(0 166)">
+ <text class="name" x="52" y="29">Git</text>
+ <rect x="258" y="-6" width="672.24" height="17" rx="6" fill="#637999"/>
+ <text class="mono old" x="945" y="10">405.0 ms</text>
+ <rect x="258" y="29" width="68.98" height="17" rx="6" fill="url(#active)"/>
+ <text class="mono new" x="342" y="46">41.6 ms</text>
+ <text x="1228" y="29" text-anchor="end" class="mono new" style="font-size:30px">9.7×</text>
+</g>
+<g transform="translate(0 276)">
+ <text class="name" x="52" y="29">ripgrep</text>
+ <rect x="258" y="-6" width="279.51" height="17" rx="6" fill="#637999"/>
+ <text class="mono old" x="553" y="10">168.4 ms</text>
+ <rect x="258" y="29" width="44.39" height="17" rx="6" fill="url(#active)"/>
+ <text class="mono new" x="317" y="46">26.7 ms</text>
+ <text x="1228" y="29" text-anchor="end" class="mono new" style="font-size:30px">6.3×</text>
+</g>
+<g transform="translate(0 386)">
+ <text class="name" x="52" y="29">jq</text>
+ <rect x="258" y="-6" width="230.19" height="17" rx="6" fill="#637999"/>
+ <text class="mono old" x="503" y="10">138.7 ms</text>
+ <rect x="258" y="29" width="28.09" height="17" rx="6" fill="url(#active)"/>
+ <text class="mono new" x="301" y="46">16.9 ms</text>
+ <text x="1228" y="29" text-anchor="end" class="mono new" style="font-size:30px">8.2×</text>
+</g>
+<text class="muted" x="52" y="515">Speedup = ratio of medians. Output checked before timing. macOS · Apple Silicon.</text>
+</svg>

@@ -19,6 +19,7 @@ struct ResourceUsage {
 
     /// Maximum amount of memory used by the process, in bytes
     pub memory_usage: Information,
+    io_blocks: (u64, u64),
 }
 
 #[allow(clippy::useless_conversion)]
@@ -66,6 +67,7 @@ fn wait4(mut child: Child) -> io::Result<(ExitStatus, ResourceUsage)> {
             time_user: convert_timeval(rusage.ru_utime),
             time_system: convert_timeval(rusage.ru_stime),
             memory_usage: memory_usage_byte.into(),
+            io_blocks: (rusage.ru_inblock as u64, rusage.ru_oublock as u64),
         },
     ))
 }
@@ -77,8 +79,13 @@ impl CPUTimer {
         Self {}
     }
 
-    pub fn stop(&self, child: Child) -> Result<(Time, Time, Option<Information>, ExitStatus)> {
+    pub fn stop(
+        &self,
+        child: Child,
+        blocks: &mut Option<(u64, u64)>,
+    ) -> Result<(Time, Time, Option<Information>, ExitStatus)> {
         let (status, usage) = wait4(child)?;
+        *blocks = Some(usage.io_blocks);
         Ok((
             usage.time_user,
             usage.time_system,

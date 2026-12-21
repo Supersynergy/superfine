@@ -7,6 +7,8 @@ use clap::{
     crate_version, Arg, ArgAction, ArgMatches, Command, ValueHint,
 };
 
+include!("lab_cli.rs");
+
 pub const DEFAULT_METRICS: &str = if cfg!(windows) {
     "time_wall_clock"
 } else {
@@ -30,12 +32,15 @@ const STYLES: Styles = Styles::styled()
 
 /// Build the clap command for parsing command line arguments
 fn build_command() -> Command {
-    Command::new("hyperfine")
+    Command::new("superfine")
         .version(crate_version!())
         .styles(STYLES)
         .next_line_help(true)
         .hide_possible_values(true)
-        .about("A command-line benchmarking tool.")
+        .override_usage("superfine [OPTIONS] <command>...\n       superfine <SUBCOMMAND> [OPTIONS]")
+        .subcommand_negates_reqs(true)
+        .subcommands(lab_commands())
+        .about("Measure speed, compare alternatives and check the quality of results.")
         .help_expected(true)
         .max_term_width(80)
         .arg(
@@ -43,7 +48,7 @@ fn build_command() -> Command {
                 .help("The command to benchmark. This can be the name of an executable, a command \
                        line like \"grep -i todo\" or a shell command like \"sleep 0.5 && echo test\". \
                        The latter requires a shell, which can be enabled via '-S' or '--shell=...'. \
-                       If multiple commands are given, hyperfine will show a \
+                       If multiple commands are given, superfine will show a \
                        comparison with the first command as the reference.")
                 .required(true)
                 .action(ArgAction::Append)
@@ -130,7 +135,7 @@ fn build_command() -> Command {
                 .value_name("NUM")
                 .value_parser(clap::value_parser!(u64).range(1..))
                 .help("Perform exactly NUM runs for each command. If this option is not specified, \
-                       hyperfine automatically determines the number of runs."),
+                       superfine automatically determines the number of runs."),
         )
         .arg(
             Arg::new("env")
@@ -141,17 +146,17 @@ fn build_command() -> Command {
                 .help("Set environment variables for benchmark commands and their respective setup, \
                        prepare, conclude, and cleanup commands. Assignments are space-separated and \
                        support shell-style quoting, but no shell expansion:\n\n  \
-                       hyperfine \\\n    \
+                       superfine \\\n    \
                          --env 'OMP_NUM_THREADS=8 CFLAGS=\"-O3 -march=native\"' \\\n    \
                          'my_command'\n\n\
                        Specify once for all commands or once per benchmark command:\n\n  \
-                       hyperfine \\\n    \
+                       superfine \\\n    \
                          --env 'OMP_NUM_THREADS=8' './benchmark-cpp' \\\n    \
                          --env 'RAYON_NUM_THREADS=8' './benchmark-rust'\n\n\
                        Use an empty --env='' for no overrides. Values can contain parameter placeholders. \
                        For example, the following benchmarks 'my_command' with OMP_NUM_THREADS ranging \
                        from 1 to 8:\n\n  \
-                       hyperfine -P threads 1 8 \\\n    \
+                       superfine -P threads 1 8 \\\n    \
                          --env 'OMP_NUM_THREADS={threads}' 'my_command'"),
         )
         .arg(
@@ -225,10 +230,10 @@ fn build_command() -> Command {
                 .help(
                     "Perform benchmark runs for each value in the range MIN..MAX. Replaces the \
                      string '{VAR}' in each command by the current parameter value.\n\n  \
-                     Example:  hyperfine --prepare 'make clean' -P threads 1 8 'make -j {threads}'\n\n\
+                     Example:  superfine --prepare 'make clean' -P threads 1 8 'make -j {threads}'\n\n\
                      This performs benchmarks for 'make -j 1', 'make -j 2', …, 'make -j 8'.\n\n\
                      To have the value increase following different patterns, use shell arithmetic.\n\n  \
-                     Example: hyperfine --shell=bash -P size 0 3 'sleep $((2**{size}))'\n\n\
+                     Example: superfine --shell=bash -P size 0 3 'sleep $((2**{size}))'\n\n\
                      This performs benchmarks with power of 2 increases: 'sleep 1', 'sleep 2', 'sleep 4', …\n\
                      The exact syntax may vary depending on your shell and OS."
                 ),
@@ -243,7 +248,7 @@ fn build_command() -> Command {
                 .help(
                     "This argument requires --parameter-scan to be specified as well. \
                      Traverse the range MIN..MAX in steps of DELTA, which must be positive.\n\n  \
-                     Example:  hyperfine -P delay 0.3 0.7 -D 0.2 'sleep {delay}'\n\n\
+                     Example:  superfine -P delay 0.3 0.7 -D 0.2 'sleep {delay}'\n\n\
                      This performs benchmarks for 'sleep 0.3', 'sleep 0.5' and 'sleep 0.7'.",
                 ),
         )
@@ -258,7 +263,7 @@ fn build_command() -> Command {
                 .help(
                     "Perform benchmark runs for each value in the comma-separated list VALUES. \
                      Replaces the string '{VAR}' in each command by the current parameter value\
-                     .\n\nExample:  hyperfine -L compiler g++,clang++ '{compiler} -O2 main.cpp'\n\n\
+                     .\n\nExample:  superfine -L compiler g++,clang++ '{compiler} -O2 main.cpp'\n\n\
                      This performs benchmarks for 'g++ -O2 main.cpp' and 'clang++ -O2 main.cpp'.\n\n\
                      The option can be specified multiple times to run benchmarks for all \
                      possible parameter combinations.\n"
@@ -421,7 +426,7 @@ fn build_command() -> Command {
                     This option can be specified once for all commands or multiple times, once for \
                     each command. Note: If you want to log the output of each and every iteration, \
                     you can use a shell redirection and the '$HYPERFINE_ITERATION' environment variable:\n    \
-                    hyperfine -S 'my-command > output-${HYPERFINE_ITERATION}.log'\n\n",
+                    superfine -S 'my-command > output-${HYPERFINE_ITERATION}.log'\n\n",
                 ),
         )
         .arg(

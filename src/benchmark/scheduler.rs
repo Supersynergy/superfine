@@ -41,10 +41,10 @@ impl<'a> Scheduler<'a> {
         for (number, cmd) in self.commands.iter().enumerate() {
             let result =
                 Benchmark::new(number, cmd, self.options, &*executor).run(self.results.first())?;
-            self.export_manager.write_json_line(&result)?;
-            // JSON Lines already flushed this result. Subsequent comparisons
-            // only need the first benchmark, unless a snapshot is also requested.
-            if number > 0 && self.export_manager.streams_json_lines_only() {
+            self.export_manager.write_record(&result)?;
+            // Console, regular JSON files and JSONL already have the new result. Keep only the
+            // first result for comparisons unless a snapshot needs the rest.
+            if number > 0 && !self.export_manager.needs_snapshot() {
                 continue;
             }
             self.results.push(result);
@@ -66,9 +66,14 @@ impl<'a> Scheduler<'a> {
 fn generate_results(args: &[&'static str]) -> Result<Vec<BenchmarkResult>> {
     use crate::cli::get_cli_arguments;
 
-    let args = ["hyperfine", "--debug-mode", "--style=none"]
-        .iter()
-        .chain(args);
+    let args = [
+        "superfine",
+        "--debug-mode",
+        "--style=none",
+        "--export-json=-",
+    ]
+    .iter()
+    .chain(args);
     let cli_arguments = get_cli_arguments(args);
     let mut options = Options::from_cli_arguments(&cli_arguments)?;
 
@@ -158,5 +163,26 @@ fn scheduler_basic() -> Result<()> {
           exit_code: 0
     ");
 
+    Ok(())
+}
+#[test]
+fn console_retains_only_the_original_reference() -> Result<()> {
+    let args = crate::cli::get_cli_arguments([
+        "superfine",
+        "--debug-mode",
+        "--style=none",
+        "--runs=2",
+        "sleep 1",
+        "sleep 2",
+        "sleep 3",
+    ]);
+    let mut options = Options::from_cli_arguments(&args)?;
+    let commands = Commands::from_cli_arguments(&args)?;
+    options.validate_against_command_list(&commands)?;
+    let mut exports = ExportManager::from_cli_arguments(&args, &options.metrics)?;
+    let mut s = Scheduler::new(&commands, &options, &mut exports);
+    s.run_benchmarks()?;
+    assert_eq!(s.results.len(), 1);
+    assert_eq!(s.results[0].command, "sleep 1");
     Ok(())
 }

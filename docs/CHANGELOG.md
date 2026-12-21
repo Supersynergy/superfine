@@ -1,10 +1,27 @@
+# Superfine 3.0.0
+
+- Run interleaved commands with `race`. Compare stdout before measurement, inspect median intervals and tail latency, or use planned checkpoints to stop at a precision target.
+- Group input items with `batch` and check stdout against single-item calls. Update regular JSON files one result at a time without retaining earlier samples beyond the comparison baseline when other exporters do not need them. Reject conflicting export paths before opening either file.
+- Resume integer sweeps from a locked, source-keyed journal. Classic `--export-json-lines` remains a separate schema-2 export.
+- Measure line-oriented sessions and bounded HTTP GETs. Record CPU, RSS, Unix I/O blocks and optional device energy readings in races.
+- Compare saved reports across revisions. Gate regressions in CI and read a selected report through a restricted MCP stdio tool.
+- Evaluate ranked results with `score` and select configurations with `tune`. Validate the selection on disjoint queries before accepting it.
+
+### Migration from Hyperfine
+
+The executable is `superfine`. Classic commands still expose `HYPERFINE_ITERATION` and schema-2 export fields. They also set `SUPERFINE_ITERATION`. The new commands use a separate report format. Pass `--` before an executable whose name matches a subcommand. The optional Python analysis package now lives under [tools](../tools/scripts/README.md).
+
+---
+
+The following entries describe the upstream Hyperfine releases.
+
 # v2.0.0
 
 See the breaking changes below when migrating from hyperfine 1.x.
 
 ## Features
 
-- Add support for alternative performance metrics (peak memory usage, instructions, CPU cycles, cache misses, branch misses, ...). By default, hyperfine will now display wall-clock time and peak memory usage, but users can use the [new `--metrics` option](README.md#choosing-metrics-and-units) to select different performance metrics. The terminal output now shows an overview of all selected performance metrics, including relative changes.
+- Add support for alternative performance metrics (peak memory usage, instructions, CPU cycles, cache misses, branch misses, ...). By default, hyperfine will now display wall-clock time and peak memory usage, but users can use the [new `--metrics` option](reference/commands.md#choosing-metrics-and-units) to select different performance metrics. The terminal output now shows an overview of all selected performance metrics, including relative changes.
 - Add `--env` to set environment variables even without an intermediate shell (which is the new default behavior, see below). For example:
 
   ```sh
@@ -18,7 +35,7 @@ See the breaking changes below when migrating from hyperfine 1.x.
 
 - Benchmarked commands are now executed directly by default, without an intermediate shell (`--shell=none`). Use `-S` (an alias for `--shell=default`) to restore the previous behavior (`sh` on Unix, `cmd.exe` on Windows), or select a shell with `--shell <SHELL>`. See [the rationale for this change](https://github.com/sharkdp/hyperfine/issues/787#issuecomment-6038898252).
 - Always run `--setup`, `--prepare`, `--conclude`, and `--cleanup` commands in a shell, even when using `--shell=none` (the new default behavior), see #990 (@sharkdp).
-- The JSON format for `--export-json` has changed (schema version 2). The [new format](README.md#json) now includes metadata, per-run measurements, and statistical summaries for all measured quantities, see #790 (@sharkdp). Code that reads those exported JSON files must be updated. For example, `results[i].mean` is now `results[i].summary.time_wall_clock.mean`, and `results[i].times` is replaced by `results[i].measurements[j].time_wall_clock.value`. The new structure looks like this:
+- The JSON format for `--export-json` has changed (schema version 2). The [new format](reference/commands.md#json) now includes metadata, per-run measurements, and statistical summaries for all measured quantities, see #790 (@sharkdp). Code that reads those exported JSON files must be updated. For example, `results[i].mean` is now `results[i].summary.time_wall_clock.mean`, and `results[i].times` is replaced by `results[i].measurements[j].time_wall_clock.value`. The new structure looks like this:
 
   ```python
   {
@@ -69,7 +86,7 @@ See the breaking changes below when migrating from hyperfine 1.x.
 - `--time-unit`/`-u` has been removed. Units can now be selected using the `--metrics METRIC[:UNIT],…` option, e.g. `--metrics time_wall_clock:ms,memory_peak_resident:MiB`.
 - `--sort` has been removed. It complicated hyperfine significantly and doesn't make too much sense with the new output format.
 - `--reference` and `--reference-name` have been removed (for now). The first command is always considered as the reference command. Invocations using `--reference` now show migration guidance to put the reference command first.
-- The format of [Markdown](README.md#markdown), AsciiDoc and org-mode, and [CSV](README.md#csv) exports has also been changed. Markdown, AsciiDoc, and org-mode contain only the primary metric (the first metric selected by `--metrics`). CSV exports all selected metrics side by side.
+- The format of [Markdown](reference/commands.md#markdown), AsciiDoc and org-mode, and [CSV](reference/commands.md#csv) exports has also been changed. Markdown, AsciiDoc, and org-mode contain only the primary metric (the first metric selected by `--metrics`). CSV exports all selected metrics side by side.
 
 # v1.21.0
 

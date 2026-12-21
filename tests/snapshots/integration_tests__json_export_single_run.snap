@@ -2,7 +2,7 @@
 source: tests/integration_tests.rs
 assertion_line: 1294
 info:
-  program: hyperfine
+  program: superfine
   args:
     - "--debug-mode"
     - "--style=none"

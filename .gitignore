@@ -1,3 +1,9 @@
 
 /target/
 **/*.rs.bk
+.venv/
+.ruff_cache/
+__pycache__/
+.apu/
+.sis/
+*.snap.new

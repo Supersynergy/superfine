@@ -46,7 +46,7 @@ fn self_describing_help_and_validation() {
     sf().arg("--version")
         .assert()
         .success()
-        .stdout(contains("superfine 3.0.0"));
+        .stdout(contains("superfine 3.1.0"));
     sf().arg("--help")
         .assert()
         .success()

@@ -222,6 +222,23 @@ fn lab_commands() -> Vec<Command> {
         ),
         report(
             cmd(
+                "agent-tune",
+                "Select a Pareto-optimal agent configuration across pass rate, tokens, cost and latency",
+            )
+            .arg(arg(
+                "file",
+                "JSONL observations with config, task_id, split, accepted, ms, total_tokens and cost_usd",
+            ))
+            .arg(opt("min-pass-rate", "Minimum pass rate in 0..=1").default_value("1.0"))
+            .arg(opt("max-p50-ms", "Median latency ceiling in milliseconds"))
+            .arg(opt("max-p95-ms", "p95 latency ceiling in milliseconds"))
+            .arg(opt("max-tokens", "Total token ceiling per config"))
+            .arg(opt("max-cost-usd", "Total cost ceiling in USD per config"))
+            .arg(opt("max-tool-calls", "Total tool-call ceiling per config"))
+            .arg(opt("objective", "Selection objective: balanced|cost|tokens|latency").default_value("balanced")),
+        ),
+        report(
+            cmd(
                 "tune",
                 "Select a fast eligible configuration; validate it on disjoint queries",
             )

@@ -1,4 +1,5 @@
 //! Opt-in measurement and decision tools. Classic command arguments remain separate.
+mod agent_tune;
 mod batch;
 mod mcp;
 mod probes;
@@ -138,6 +139,7 @@ pub(super) fn dispatch(kind: &str, args: &ArgMatches) -> Result<()> {
         "sweep" => sweep::run(args),
         "http" => probes::http(args),
         "session" => probes::session(args),
+        "agent-tune" => agent_tune::run(args),
         "score" | "tune" => quality::run(args, kind),
         "mcp" => mcp::serve(text(args, "file")),
         _ => bail!("unknown analysis command"),

@@ -1,6 +1,6 @@
-# Superfine 3.0
+# Superfine 3.1
 
-[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.0.0) · [Messprotokoll](benchmarks/README.md)
+[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.1.0) · [Messprotokoll](benchmarks/README.md)
 
 Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit und zeigt, ob sich die Ergebnisse trotz der Schwankungen unterscheiden. Bei Suchaufgaben legst du fest, welche Treffer enthalten sein müssen.
 
@@ -9,7 +9,7 @@ Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit
 Das passende Archiv aus dem Release entpacken und im entpackten Ordner `./superfine --version` ausführen. Alternativ aus dem Quellcode installieren:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.0.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.1.0 superfine
 ```
 
 ## Ein fairer Vergleich
@@ -30,6 +30,14 @@ superfine tune docs/examples/rankings.jsonl --min-recall 1 --min-ndcg 0.9
 ```
 
 Der schnellere Kandidat liefert zu wenige richtige Treffer. Nur die vollständigere Variante besteht die Kontrolle mit einer neuen Anfrage. Das Beispiel ist konstruiert.
+
+Für Coding-Agenten übernimmt das `agent-tune`. Du gibst je erledigter Aufgabe eine Zeile an: bestanden oder nicht, Zeit, Token und Kosten.
+
+```sh
+superfine agent-tune docs/examples/agent-runs.jsonl
+```
+
+Hier scheitert die billigste Einstellung an einer Aufgabe. Gewählt wird die günstigste, die beide schafft, und danach an einer dritten Aufgabe geprüft. Auch dieses Beispiel ist konstruiert.
 
 ## Mehrere Eingaben bündeln
 

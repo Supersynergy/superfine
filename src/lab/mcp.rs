@@ -30,6 +30,14 @@ fn summary(file: &str) -> Result<Value> {
         Some("compare") => &["commands", "noise_pct"],
         Some("score") => &["scores"],
         Some("tune") => &["train", "selected", "holdout", "accepted", "constraints"],
+        Some("agent-tune") => &[
+            "objective",
+            "train",
+            "selected",
+            "holdout",
+            "accepted",
+            "constraints",
+        ],
         Some("http") => &[
             "requests",
             "jobs",

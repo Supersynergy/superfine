@@ -282,6 +282,52 @@ fn quality_beats_fast_wrong_and_holdout_is_never_used_for_selection() {
     tune().assert().failure().stderr(contains("duplicate"));
 }
 
+#[test]
+fn agent_tune_reads_the_documented_example_and_mcp_shows_the_report() {
+    let example = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/examples/agent-runs.jsonl"
+    );
+    let d = tempdir().unwrap();
+    let saved = d.path().join("report.json");
+    // The cheapest setup fails a task, the next cheapest one passes them all.
+    for objective in ["balanced", "cost", "tokens", "latency"] {
+        let data = report(sf().args(["agent-tune", "--json", "--objective", objective, example]));
+        assert_eq!(data["selected"], "small-checked", "{objective}");
+        assert_eq!(data["accepted"], true);
+    }
+    sf().args(["agent-tune", "--max-cost-usd", "0.03", example])
+        .assert()
+        .failure()
+        .stderr(contains("do not promote"));
+    sf().args(["agent-tune", "--objective", "fast", example])
+        .assert()
+        .failure()
+        .stderr(contains("balanced|cost|tokens|latency"));
+    sf().args(["agent-tune", example, "--save"])
+        .arg(&saved)
+        .assert()
+        .success();
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"superfine_report","arguments":{}}}),
+    ]
+    .map(|v| v.to_string())
+    .join("\n");
+    let out = sf()
+        .arg("mcp")
+        .arg(&saved)
+        .write_stdin(input + "\n")
+        .assert()
+        .success();
+    let raw = std::str::from_utf8(&out.get_output().stdout).unwrap();
+    let last: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+    let data = &last["result"]["structuredContent"]["data"];
+    assert_eq!(data["selected"], "small-checked");
+    assert_eq!(data["objective"], "balanced");
+}
+
 #[cfg(unix)]
 #[test]
 fn explicit_plan_executes_only_the_winner_on_holdout() {

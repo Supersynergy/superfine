@@ -135,7 +135,11 @@ fn validate_obs(o: &Observation) -> Result<()> {
     Ok(())
 }
 
-fn summarize(config: &str, rows: &[&Observation], constraints: &Constraints) -> Result<ConfigSummary> {
+fn summarize(
+    config: &str,
+    rows: &[&Observation],
+    constraints: &Constraints,
+) -> Result<ConfigSummary> {
     ensure!(!rows.is_empty(), "empty group for {config}");
     let mut times: Vec<f64> = rows.iter().map(|r| r.ms).collect();
     times.sort_by(f64::total_cmp);
@@ -180,9 +184,15 @@ fn summarize(config: &str, rows: &[&Observation], constraints: &Constraints) -> 
     Ok(summary)
 }
 
-fn grouped(rows: &[&Observation], constraints: &Constraints) -> Result<Vec<ConfigSummary>> {
+fn grouped(
+    rows: &[&Observation],
+    constraints: &Constraints,
+    objective: Objective,
+) -> Result<Vec<ConfigSummary>> {
     let mut by_cfg: BTreeMap<&str, Vec<&Observation>> = BTreeMap::new();
     let mut seen = BTreeSet::new();
+    // Every config must have run the same tasks, not merely as many of them.
+    let tasks: BTreeSet<&str> = rows.iter().map(|r| r.task_id.as_str()).collect();
     for &row in rows {
         ensure!(
             seen.insert((row.config.as_str(), row.task_id.as_str())),
@@ -192,16 +202,15 @@ fn grouped(rows: &[&Observation], constraints: &Constraints) -> Result<Vec<Confi
         );
         by_cfg.entry(row.config.as_str()).or_default().push(row);
     }
-    let expected_tasks = by_cfg.values().next().map(Vec::len).unwrap_or(0);
     let mut out = Vec::with_capacity(by_cfg.len());
     for (cfg, group) in by_cfg {
         ensure!(
-            group.len() == expected_tasks,
+            group.len() == tasks.len(),
             "unequal task coverage for {cfg}"
         );
         out.push(summarize(cfg, &group, constraints)?);
     }
-    mark_pareto_and_score(&mut out, Objective::Balanced);
+    mark_pareto_and_score(&mut out, objective);
     Ok(out)
 }
 
@@ -284,9 +293,8 @@ fn opt_u64(args: &ArgMatches, key: &str) -> Result<Option<u64>> {
 }
 
 fn format_table(rows: &[ConfigSummary]) -> Result<String> {
-    let mut s = String::from(
-        "  pass      p50_ms    tokens    cost_usd  tools  pareto  score    config\n",
-    );
+    let mut s =
+        String::from("  pass      p50_ms    tokens    cost_usd  tools  pareto  score    config\n");
     for r in rows {
         let score = r
             .score
@@ -309,11 +317,19 @@ fn format_table(rows: &[ConfigSummary]) -> Result<String> {
     Ok(s)
 }
 
+#[derive(Debug)]
+struct Decision {
+    train: Vec<ConfigSummary>,
+    selected: Option<String>,
+    holdout: Option<ConfigSummary>,
+    accepted: bool,
+}
+
 fn run_eval(
     observations: &[Observation],
     constraints: &Constraints,
     objective: Objective,
-) -> Result<(Vec<ConfigSummary>, Option<String>, Option<ConfigSummary>, bool)> {
+) -> Result<Decision> {
     let mut train_rows = Vec::new();
     let mut holdout_rows = Vec::new();
     for obs in observations {
@@ -333,11 +349,12 @@ fn run_eval(
         "holdout overlaps training task_id"
     );
 
-    let mut train = grouped(&train_rows, constraints)?;
-    mark_pareto_and_score(&mut train, objective);
-    let winner = train
+    let train = grouped(&train_rows, constraints, objective)?;
+    // Equal scores are possible for a single objective. The front excludes a
+    // config that another one beats on the remaining measurements.
+    let selected = train
         .iter()
-        .filter(|s| s.eligible && s.score.is_some())
+        .filter(|s| s.pareto_optimal)
         .min_by(|a, b| {
             a.score
                 .unwrap_or(f64::INFINITY)
@@ -346,27 +363,19 @@ fn run_eval(
                 .then(a.p50_ms.total_cmp(&b.p50_ms))
                 .then(a.config.cmp(&b.config))
         })
-        .cloned();
+        .map(|s| s.config.clone());
 
-    let holdout = if !holdout_rows.is_empty() {
-        let mut h = grouped(&holdout_rows, constraints)?;
-        mark_pareto_and_score(&mut h, objective);
-        if let Some(w) = &winner {
-            h.into_iter().find(|s| s.config == w.config)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let selected = winner.as_ref().map(|w| w.config.clone());
-    let accepted = if holdout_rows.is_empty() {
-        false
-    } else {
-        holdout.as_ref().is_some_and(|s| s.eligible)
-    };
-    Ok((train, selected, holdout, accepted))
+    // Only the training pick is looked up here, so a failed holdout cannot
+    // promote the runner-up.
+    let holdout = grouped(&holdout_rows, constraints, objective)?
+        .into_iter()
+        .find(|s| Some(&s.config) == selected.as_ref());
+    Ok(Decision {
+        accepted: holdout.as_ref().is_some_and(|s| s.eligible),
+        train,
+        selected,
+        holdout,
+    })
 }
 
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
@@ -390,7 +399,12 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     ensure!(!observations.is_empty(), "empty observations file");
 
-    let (train, selected, holdout, accepted) = run_eval(&observations, &constraints, objective)?;
+    let Decision {
+        train,
+        selected,
+        holdout,
+        accepted,
+    } = run_eval(&observations, &constraints, objective)?;
     let mut message = format_table(&train)?;
     writeln!(
         message,
@@ -427,19 +441,33 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn obs(cfg: &str, task: &str, split: &str, accepted: bool, ms: f64, tok: u64, usd: f64, tools: u64) -> Observation {
+    const OPEN: Constraints = Constraints {
+        min_pass_rate: 1.0,
+        max_p50_ms: None,
+        max_p95_ms: None,
+        max_tokens: None,
+        max_cost_usd: None,
+        max_tool_calls: None,
+    };
+
+    fn obs(
+        config: &str,
+        (task_id, split): (&str, &str),
+        accepted: bool,
+        (ms, total_tokens, cost_usd): (f64, u64, f64),
+    ) -> Observation {
         Observation {
-            config: cfg.into(),
-            task_id: task.into(),
+            config: config.into(),
+            task_id: task_id.into(),
             split: split.into(),
             accepted,
             ms,
-            total_tokens: tok,
-            cache_write: tok / 3,
-            cache_read: tok / 2,
-            output_tokens: tok / 6,
-            cost_usd: usd,
-            tool_calls: tools,
+            total_tokens,
+            cache_write: total_tokens / 3,
+            cache_read: total_tokens / 2,
+            output_tokens: total_tokens / 6,
+            cost_usd,
+            tool_calls: 1,
             requests: Some(1),
             rss_bytes: None,
         }
@@ -447,49 +475,89 @@ mod tests {
 
     #[test]
     fn rejects_train_holdout_overlap() {
-        let data = vec![
-            obs("A", "t1", "train", true, 100.0, 1000, 0.05, 1),
-            obs("A", "t1", "holdout", true, 100.0, 1000, 0.05, 1),
+        let data = [
+            obs("A", ("t1", "train"), true, (100.0, 1000, 0.05)),
+            obs("A", ("t1", "holdout"), true, (100.0, 1000, 0.05)),
         ];
-        let c = Constraints { min_pass_rate: 1.0, max_p50_ms: None, max_p95_ms: None, max_tokens: None, max_cost_usd: None, max_tool_calls: None };
-        assert!(run_eval(&data, &c, Objective::Balanced).is_err());
+        let e = run_eval(&data, &OPEN, Objective::Balanced).unwrap_err();
+        assert!(e.to_string().contains("overlaps"), "{}", e);
     }
 
     #[test]
-    fn selects_pareto_winner_across_objectives_and_validates_holdout() {
-        let data = vec![
-            obs("base", "t1", "train", true, 2000.0, 10000, 0.20, 4),
-            obs("base", "t2", "train", true, 2200.0, 12000, 0.22, 4),
-            obs("fast_cheap", "t1", "train", true, 800.0, 4000, 0.08, 1),
-            obs("fast_cheap", "t2", "train", true, 900.0, 4500, 0.09, 1),
-            obs("flaky", "t1", "train", true, 500.0, 1000, 0.01, 1),
-            obs("flaky", "t2", "train", false, 500.0, 1000, 0.01, 1),
-            obs("fast_cheap", "h1", "holdout", true, 850.0, 4200, 0.08, 1),
+    fn rejects_configs_that_ran_different_tasks() {
+        // As many tasks each, but not the same ones: nothing to compare.
+        let data = [
+            obs("A", ("t1", "train"), true, (100.0, 1000, 0.05)),
+            obs("B", ("t2", "train"), true, (90.0, 900, 0.04)),
         ];
-        let c = Constraints { min_pass_rate: 1.0, max_p50_ms: None, max_p95_ms: None, max_tokens: None, max_cost_usd: None, max_tool_calls: None };
-        for obj in [Objective::Balanced, Objective::Cost, Objective::Tokens, Objective::Latency] {
-            let (train, pick, holdout, accepted) = run_eval(&data, &c, obj).unwrap();
-            assert_eq!(pick.as_deref(), Some("fast_cheap"));
-            assert!(accepted);
-            assert!(holdout.unwrap().eligible);
-            let fc = train.iter().find(|s| s.config == "fast_cheap").unwrap();
-            assert!(fc.pareto_optimal);
-            let bs = train.iter().find(|s| s.config == "base").unwrap();
-            assert!(!bs.pareto_optimal);
-            let fl = train.iter().find(|s| s.config == "flaky").unwrap();
-            assert!(!fl.eligible);
+        let e = run_eval(&data, &OPEN, Objective::Balanced).unwrap_err();
+        assert!(e.to_string().contains("coverage"), "{}", e);
+    }
+
+    #[test]
+    fn selects_the_pareto_winner_for_every_objective_and_validates_it() {
+        let data = [
+            obs("base", ("t1", "train"), true, (2000.0, 10000, 0.20)),
+            obs("base", ("t2", "train"), true, (2200.0, 12000, 0.22)),
+            obs("lean", ("t1", "train"), true, (800.0, 4000, 0.08)),
+            obs("lean", ("t2", "train"), true, (900.0, 4500, 0.09)),
+            obs("flaky", ("t1", "train"), true, (500.0, 1000, 0.01)),
+            obs("flaky", ("t2", "train"), false, (500.0, 1000, 0.01)),
+            obs("lean", ("h1", "holdout"), true, (850.0, 4200, 0.08)),
+        ];
+        for objective in [
+            Objective::Balanced,
+            Objective::Cost,
+            Objective::Tokens,
+            Objective::Latency,
+        ] {
+            let d = run_eval(&data, &OPEN, objective).unwrap();
+            assert_eq!(d.selected.as_deref(), Some("lean"));
+            assert!(d.accepted && d.holdout.as_ref().unwrap().eligible);
+            let by = |name: &str| d.train.iter().find(|s| s.config == name).unwrap();
+            assert!(by("lean").pareto_optimal);
+            assert!(!by("base").pareto_optimal);
+            assert!(!by("flaky").eligible);
         }
     }
 
     #[test]
-    fn enforces_budget_constraints() {
-        let data = vec![
-            obs("expensive", "t1", "train", true, 500.0, 50000, 0.50, 5),
-            obs("expensive", "h1", "holdout", true, 500.0, 50000, 0.50, 5),
+    fn an_equal_score_never_picks_a_dominated_config() {
+        // Same cost and latency. "a" sorts first but needs twice the tokens.
+        let data = [
+            obs("a", ("t1", "train"), true, (100.0, 2000, 0.05)),
+            obs("b", ("t1", "train"), true, (100.0, 1000, 0.05)),
         ];
-        let c = Constraints { min_pass_rate: 1.0, max_p50_ms: None, max_p95_ms: None, max_tokens: Some(10000), max_cost_usd: None, max_tool_calls: None };
-        let (_, pick, _, accepted) = run_eval(&data, &c, Objective::Balanced).unwrap();
-        assert_eq!(pick, None);
-        assert!(!accepted);
+        let d = run_eval(&data, &OPEN, Objective::Cost).unwrap();
+        assert_eq!(d.selected.as_deref(), Some("b"));
+        assert!(!d.accepted, "no holdout, nothing to promote");
+    }
+
+    #[test]
+    fn a_failed_holdout_does_not_promote_the_runner_up() {
+        let data = [
+            obs("cheap", ("t1", "train"), true, (100.0, 1000, 0.01)),
+            obs("solid", ("t1", "train"), true, (200.0, 2000, 0.02)),
+            obs("cheap", ("h1", "holdout"), false, (100.0, 1000, 0.01)),
+            obs("solid", ("h1", "holdout"), true, (200.0, 2000, 0.02)),
+        ];
+        let d = run_eval(&data, &OPEN, Objective::Balanced).unwrap();
+        assert_eq!(d.selected.as_deref(), Some("cheap"));
+        assert!(!d.accepted);
+    }
+
+    #[test]
+    fn enforces_budget_constraints() {
+        let data = [
+            obs("costly", ("t1", "train"), true, (500.0, 50000, 0.50)),
+            obs("costly", ("h1", "holdout"), true, (500.0, 50000, 0.50)),
+        ];
+        let capped = Constraints {
+            max_tokens: Some(10000),
+            ..OPEN
+        };
+        let d = run_eval(&data, &capped, Objective::Balanced).unwrap();
+        assert_eq!(d.selected, None);
+        assert!(!d.accepted);
     }
 }

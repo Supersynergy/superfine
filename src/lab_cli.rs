@@ -232,9 +232,9 @@ fn lab_commands() -> Vec<Command> {
             .arg(opt("min-pass-rate", "Minimum pass rate in 0..=1").default_value("1.0"))
             .arg(opt("max-p50-ms", "Median latency ceiling in milliseconds"))
             .arg(opt("max-p95-ms", "p95 latency ceiling in milliseconds"))
-            .arg(opt("max-tokens", "Total token ceiling per config"))
-            .arg(opt("max-cost-usd", "Total cost ceiling in USD per config"))
-            .arg(opt("max-tool-calls", "Total tool-call ceiling per config"))
+            .arg(opt("max-tokens", "Token ceiling per config, summed over a split"))
+            .arg(opt("max-cost-usd", "Cost ceiling in USD per config, summed over a split"))
+            .arg(opt("max-tool-calls", "Tool-call ceiling per config, summed over a split"))
             .arg(opt("objective", "Selection objective: balanced|cost|tokens|latency").default_value("balanced")),
         ),
         report(

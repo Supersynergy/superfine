@@ -1,3 +1,8 @@
+# Superfine 3.1.0
+
+- Choose an agent configuration with `agent-tune`. It reads finished runs with verdict, time, tokens and cost, drops configurations that fail your pass rate or limits, and picks from the Pareto front by cost, tokens, latency or a balance of the three. The pick must also pass on separate tasks. See [agent configurations](ranking.md#agent-configurations).
+- Read `agent-tune` reports through `superfine mcp`.
+
 # Superfine 3.0.0
 
 - Run interleaved commands with `race`. Compare stdout before measurement, inspect median intervals and tail latency, or use planned checkpoints to stop at a precision target.

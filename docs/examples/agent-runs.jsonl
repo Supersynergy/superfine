@@ -1,0 +1,9 @@
+{"config":"small","task_id":"fix-parser","split":"train","accepted":true,"ms":21000,"total_tokens":14000,"cost_usd":0.020,"tool_calls":6}
+{"config":"small","task_id":"add-flag","split":"train","accepted":false,"ms":18000,"total_tokens":12000,"cost_usd":0.018,"tool_calls":5}
+{"config":"small-checked","task_id":"fix-parser","split":"train","accepted":true,"ms":34000,"total_tokens":21000,"cost_usd":0.031,"tool_calls":9}
+{"config":"small-checked","task_id":"add-flag","split":"train","accepted":true,"ms":30000,"total_tokens":19000,"cost_usd":0.028,"tool_calls":8}
+{"config":"large","task_id":"fix-parser","split":"train","accepted":true,"ms":52000,"total_tokens":46000,"cost_usd":0.210,"tool_calls":11}
+{"config":"large","task_id":"add-flag","split":"train","accepted":true,"ms":47000,"total_tokens":41000,"cost_usd":0.190,"tool_calls":10}
+{"config":"small","task_id":"rename-module","split":"holdout","accepted":true,"ms":16000,"total_tokens":9000,"cost_usd":0.013,"tool_calls":4}
+{"config":"small-checked","task_id":"rename-module","split":"holdout","accepted":true,"ms":27000,"total_tokens":15000,"cost_usd":0.022,"tool_calls":7}
+{"config":"large","task_id":"rename-module","split":"holdout","accepted":true,"ms":44000,"total_tokens":38000,"cost_usd":0.170,"tool_calls":9}

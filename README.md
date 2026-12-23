@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Benchmark commands, sessions and HTTP requests. Check the answers before calling a winner.</strong></p>
 <p align="center">
-  <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.0.0">Download</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.1.0">Download</a> &nbsp;·&nbsp;
   <a href="docs/methods.md">How it works</a> &nbsp;·&nbsp;
   <a href="docs/benchmarks/README.md">Measurements</a> &nbsp;·&nbsp;
   <a href="docs/ranking.md">Search quality</a> &nbsp;·&nbsp;
@@ -13,10 +13,10 @@
 
 ## Start with two commands
 
-Download a [release archive](https://github.com/Supersynergy/superfine/releases/tag/v3.0.0) or build with Rust 1.97+:
+Download a [release archive](https://github.com/Supersynergy/superfine/releases/tag/v3.1.0) or build with Rust 1.97+:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.0.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.1.0 superfine
 ```
 
 Compare a direct executable with the same operation through a shell on macOS or Linux:
@@ -66,6 +66,14 @@ Run this example from the repository root. The fast candidate drops a relevant r
 superfine score docs/examples/rankings.jsonl
 superfine tune docs/examples/rankings.jsonl --min-recall 1 --min-ndcg 0.9
 ```
+
+`agent-tune` does the same for coding agents. Give it one line per finished task with pass or fail, time, tokens and cost. In this synthetic example the cheapest setup fails one of two tasks. The next cheapest passes both and is then checked on a third:
+
+```sh
+superfine agent-tune docs/examples/agent-runs.jsonl
+```
+
+[Fields, limits and objectives →](docs/ranking.md#agent-configurations)
 
 Supply your own judgments and rankings, or [run a trusted adapter](docs/ranking.md#selection). The optimizer chooses among explicit configurations. A holdout failure blocks the choice instead of silently substituting another candidate.
 

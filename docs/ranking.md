@@ -71,3 +71,28 @@ For a **trusted local plan**, use `superfine tune --run plan.json`. This explici
 Plans and observation files are limited to 8 MiB. A plan allows up to 64 candidates and 10,000 candidate/query pairs. Keep expanded argument lists within 64 KiB. Adapter stdout is limited to 8 MiB per invocation and 32 MiB per split.
 
 Replace `./my-search` with your own adapter. This is a bounded grid over explicit candidates, not an unrestricted parameter search. Each query is evaluated once per candidate. Use enough different queries to represent the workload, and remeasure latency with [race](methods.md) before attributing a speedup.
+
+## Agent configurations
+
+Which model, prompt or tool setup should an agent use? `agent-tune` answers from runs you already have. It starts no agent and calls no model.
+
+```sh
+superfine agent-tune docs/examples/agent-runs.jsonl
+superfine agent-tune docs/examples/agent-runs.jsonl --objective cost --max-p95-ms 60000 --json
+```
+
+One JSON object per line, one per configuration and task:
+
+```json
+{"config":"small-checked","task_id":"fix-parser","split":"train","accepted":true,"ms":34000,"total_tokens":21000,"cost_usd":0.031,"tool_calls":9}
+```
+
+- Required: `config`, `task_id`, `split` (`train` or `holdout`), `accepted`, `ms`, `total_tokens`, `cost_usd`. Optional: `cache_write`, `cache_read`, `output_tokens`, `tool_calls`, `requests`, `rss_bytes`. Unknown fields are an error, so a misspelled name cannot pass as a missing one.
+- `accepted` is your verdict, for example from a test suite. Let something other than the agent decide it.
+- Within a split every configuration needs the same tasks. A task may appear in only one split.
+
+A configuration is eligible if it reaches `--min-pass-rate` (default 1) and stays within `--max-p50-ms`, `--max-p95-ms`, `--max-tokens`, `--max-cost-usd` and `--max-tool-calls`. The last three are sums over a split, so a ceiling set for twenty training tasks is loose for five holdout tasks.
+
+A configuration is off the Pareto front if another eligible one is at least as good on pass rate, mean cost, mean tokens and median time, and better on one of them. The pick always comes from the front. `--objective cost`, `tokens` or `latency` takes the lowest value. The default `balanced` averages the three after scaling each to the range of the eligible configurations. That score depends on which candidates you compare, so do not carry it over to another run.
+
+As with `tune`, only the training pick can pass the holdout. Without holdout rows, or if the pick fails there, the exit status is nonzero. Two or three tasks show how the command works, not which setup is better: agents vary between runs, so use enough tasks and repeat the evaluation before you switch.

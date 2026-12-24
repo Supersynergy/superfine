@@ -1,6 +1,6 @@
-# Superfine 3.1
+# Superfine 3.2
 
-[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.1.0) · [Messprotokoll](benchmarks/README.md)
+[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.2.0) · [Messprotokoll](benchmarks/README.md)
 
 Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit und zeigt, ob sich die Ergebnisse trotz der Schwankungen unterscheiden. Bei Suchaufgaben legst du fest, welche Treffer enthalten sein müssen.
 
@@ -9,7 +9,7 @@ Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit
 Das passende Archiv aus dem Release entpacken und im entpackten Ordner `./superfine --version` ausführen. Alternativ aus dem Quellcode installieren:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.1.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.2.0 superfine
 ```
 
 ## Ein fairer Vergleich
@@ -40,6 +40,16 @@ superfine agent-tune docs/examples/agent-runs.jsonl
 ![agent-tune mit erfundenen Beispieldaten: large ist teurer und langsamer, small besteht eine Aufgabe nicht, small-checked wird gewählt und besteht die Kontrollaufgabe](assets/agent-tune.svg)
 
 Hier scheitert die billigste Einstellung an einer Aufgabe. Gewählt wird die günstigste, die beide schafft, und danach an einer dritten Aufgabe geprüft. Auch dieses Beispiel ist konstruiert.
+
+## Adressen und Werkzeuge vergleichen
+
+Gib zwei bis acht URLs an. Superfine ruft sie abwechselnd auf und zeigt je Adresse Median, p95 und die Zeit bis zum ersten Byte, dazu ein Urteil gegenüber der ersten:
+
+```sh
+superfine http -r 12 --warmup 1 --compressed http://localhost:8080/old http://localhost:8080/new
+```
+
+Werkzeuge in verschiedenen Sprachen vergleichst du über eine Liste in einer JSON-Datei. [Tool bench](benchmarks/tool-bench/README.md) prüft vor der Messung, ob jeder Befehl die erwartete Ausgabe liefert.
 
 ## Mehrere Eingaben bündeln
 

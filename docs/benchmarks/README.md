@@ -80,3 +80,7 @@ superfine race -r 12 --check \
   "superfine batch --input commits.txt --size 1 'git show --no-patch --format=%H --no-walk=unsorted'" \
   "superfine batch --input commits.txt --size 12 'git show --no-patch --format=%H --no-walk=unsorted'"
 ```
+
+## Tools in other languages
+
+[Tool bench](tool-bench/README.md) runs a manifest of commands or endpoints through `race` and `http`, and checks each command's output before timing it.

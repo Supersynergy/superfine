@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="docs/assets/superfine.png" width="100%" alt="Superfine 3.1 — a stream of light passing through a timing plane">
+  <img src="docs/assets/superfine.png" width="100%" alt="Superfine 3.2 — a stream of light passing through a timing plane">
 </p>
 
 <p align="center"><strong>Benchmark commands, sessions and HTTP requests. Check the answers before calling a winner.</strong></p>
 <p align="center">
-  <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.1.0">Download</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.2.0">Download</a> &nbsp;·&nbsp;
   <a href="docs/methods.md">How it works</a> &nbsp;·&nbsp;
   <a href="docs/benchmarks/README.md">Measurements</a> &nbsp;·&nbsp;
   <a href="docs/ranking.md">Search quality</a> &nbsp;·&nbsp;
@@ -13,10 +13,10 @@
 
 ## Start with two commands
 
-Download a [release archive](https://github.com/Supersynergy/superfine/releases/tag/v3.1.0) or build with Rust 1.97+:
+Download a [release archive](https://github.com/Supersynergy/superfine/releases/tag/v3.2.0) or build with Rust 1.97+:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.1.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.2.0 superfine
 ```
 
 Compare a direct executable with the same operation through a shell on macOS or Linux:
@@ -58,6 +58,16 @@ Twelve paired rounds per workload on one Apple Silicon host. The gains come from
 | Which endpoint is faster? | [`superfine http -r 12 --warmup 1 --compressed https://a.example/ https://b.example/`](docs/methods.md#sessions-and-http) |
 | Can a long run resume after a failure? | [`superfine sweep --to 20 --key demo-v1 --out trials.jsonl 'echo {n}'`](docs/methods.md#resumable-sweeps) |
 | Can my agent inspect a report? | [`superfine mcp run.json`](docs/methods.md#reports-and-agents) |
+
+## Compare endpoints and tools
+
+Pass two to eight URLs and Superfine requests them in balanced rounds. Each endpoint gets median, p95 and time to first byte, plus a paired verdict against the first one:
+
+```sh
+superfine http -r 12 --warmup 1 --compressed http://localhost:8080/old http://localhost:8080/new
+```
+
+To compare tools written in different languages, list them in a manifest. [Tool bench](docs/benchmarks/tool-bench/README.md) checks each command's output before timing it.
 
 ## Speed with a quality floor
 

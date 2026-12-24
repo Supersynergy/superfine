@@ -1,9 +1,15 @@
-use super::{direct, emit, integer, race::order, read_file, required_number, stats::{describe, verdict}, text, words};
+use super::{
+    direct, emit, integer,
+    race::order,
+    read_file, required_number,
+    stats::{describe, verdict},
+    text, words,
+};
 use anyhow::{bail, ensure, Context, Result};
 use clap::ArgMatches;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
 use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -198,6 +204,11 @@ pub(super) fn http(args: &ArgMatches) -> Result<()> {
     let runs = integer(args, "runs");
     let jobs = integer(args, "jobs").min(runs);
     let timeout = integer(args, "timeout-ms") as f64 / 1000.;
+    ensure!(
+        urls.len() == 1 || integer(args, "jobs") == 1,
+        "--jobs is only supported with a single URL"
+    );
+    let noise = required_number(args, "noise-pct", 100.)?;
     let warmup = integer(args, "warmup");
     let compressed = args.get_flag("compressed");
     let mut first_warmup = None;
@@ -257,9 +268,7 @@ pub(super) fn http(args: &ArgMatches) -> Result<()> {
         }
         return Ok(());
     }
-    ensure!(jobs == 1, "--jobs is only supported with a single URL");
     let n = urls.len();
-    let noise = required_number(args, "noise-pct", 100.)?;
     let alpha = 0.05 / (2 * n - 1) as f64;
     let start = Instant::now();
     let mut series: Vec<Vec<Value>> = (0..n).map(|_| Vec::with_capacity(runs)).collect();
@@ -301,7 +310,7 @@ pub(super) fn http(args: &ArgMatches) -> Result<()> {
                 .filter(|(b, a)| b["ok"] == true && a["ok"] == true)
                 .filter_map(|(b, a)| {
                     let (bm, am) = (b["ms"].as_f64()?, a["ms"].as_f64()?);
-                    (am > 0.).then(|| 100. * (bm / am - 1.))
+                    (am > 0.).then_some(100. * (bm / am - 1.))
                 })
                 .collect();
             (!deltas.is_empty()).then(|| {
@@ -312,7 +321,13 @@ pub(super) fn http(args: &ArgMatches) -> Result<()> {
         };
         let med = stats.as_ref().map_or(f64::NAN, |s| s.median);
         let p95 = stats.as_ref().map_or(f64::NAN, |s| s.p95);
-        write!(message, "#{:<2} {:>9.3} {:>9.3}  {ok}/{runs}", i + 1, med, p95)?;
+        write!(
+            message,
+            "#{:<2} {:>9.3} {:>9.3}  {ok}/{runs}",
+            i + 1,
+            med,
+            p95
+        )?;
         if let Some(v) = &vs {
             let change = v["change_pct"]["median"].as_f64().unwrap_or(f64::NAN);
             write!(

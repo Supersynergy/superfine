@@ -261,7 +261,7 @@ fn summarize(name: &str, rows: &[&Row]) -> Result<Summary> {
     }
     times.sort_unstable_by(f64::total_cmp);
     let n = rows.len() as f64;
-    let per_hit = |ms: f64| (relevant_count > 0).then(|| ms / relevant_count as f64);
+    let per_hit = |ms: f64| (relevant_count > 0).then_some(ms / relevant_count as f64);
     Ok(Summary {
         config: name.into(),
         queries: rows.len(),

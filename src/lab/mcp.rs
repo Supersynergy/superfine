@@ -45,6 +45,12 @@ fn summary(file: &str) -> Result<Value> {
             "success_per_second",
             "error_rate",
             "latency_ms",
+            "urls",
+            "rounds",
+            "warmup",
+            "compressed",
+            "noise_pct",
+            "results",
         ],
         Some("session") => &[
             "first_ms",
@@ -57,12 +63,14 @@ fn summary(file: &str) -> Result<Value> {
         _ => anyhow::bail!("unknown report kind"),
     };
     d.retain(|key, _| fields.contains(&key.as_str()));
-    if let Some(rows) = d.get_mut("commands").and_then(Value::as_array_mut) {
-        for (i, row) in rows.iter_mut().enumerate() {
-            if let Some(r) = row.as_object_mut() {
-                r.remove("samples");
-                r.remove("command");
-                r.insert("index".into(), json!(i + 1));
+    for key in ["commands", "results"] {
+        if let Some(rows) = d.get_mut(key).and_then(Value::as_array_mut) {
+            for (i, row) in rows.iter_mut().enumerate() {
+                if let Some(r) = row.as_object_mut() {
+                    r.remove("samples");
+                    r.remove("command");
+                    r.insert("index".into(), json!(i + 1));
+                }
             }
         }
     }

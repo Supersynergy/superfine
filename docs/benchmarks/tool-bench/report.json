@@ -1,0 +1,65 @@
+{
+  "cmd": "tool-bench",
+  "superfine": "superfine 3.2.0",
+  "platform": "darwin/arm64",
+  "started_at": "2026-12-24T19:15:38.027Z",
+  "groups": [
+    {
+      "name": "fetch_plain",
+      "type": "race",
+      "rows": [
+        {
+          "tool": "curl -s",
+          "language": "C (curl)",
+          "median_ms": 17.463750500000003,
+          "p95_ms": 20.418917,
+          "rss_bytes": 6389760,
+          "verdict": "reference",
+          "change_pct": 0
+        },
+        {
+          "tool": "node fetch",
+          "language": "JavaScript (node)",
+          "median_ms": 119.9089165,
+          "p95_ms": 210.193917,
+          "rss_bytes": 57196544,
+          "verdict": "slower",
+          "change_pct": 574.3928907057618
+        },
+        {
+          "tool": "python urllib",
+          "language": "Python",
+          "median_ms": 345.9478335,
+          "p95_ms": 515.948584,
+          "rss_bytes": 31899648,
+          "verdict": "slower",
+          "change_pct": 1914.1300587433293
+        }
+      ]
+    },
+    {
+      "name": "http_endpoints",
+      "type": "http",
+      "rows": [
+        {
+          "tool": "http://127.0.0.1:8800/",
+          "language": "http",
+          "median_ms": 0.7144999999999999,
+          "p95_ms": 0.819,
+          "rss_bytes": 0,
+          "verdict": "reference",
+          "change_pct": 0
+        },
+        {
+          "tool": "http://127.0.0.1:8800/index.html",
+          "language": "http",
+          "median_ms": 0.6855,
+          "p95_ms": 0.808,
+          "rss_bytes": 0,
+          "verdict": "inconclusive",
+          "change_pct": -3.048867255674176
+        }
+      ]
+    }
+  ]
+}

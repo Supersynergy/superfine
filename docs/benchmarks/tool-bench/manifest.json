@@ -1,0 +1,39 @@
+{
+  "api": 1,
+  "groups": [
+    {
+      "name": "fetch_plain",
+      "type": "race",
+      "runs": 12,
+      "warmup": 1,
+      "verify": { "contains": "Benchmark fixture" },
+      "commands": [
+        {
+          "id": "curl",
+          "label": "curl -s",
+          "language": "C (curl)",
+          "cmd": "curl --disable -s http://127.0.0.1:8800/"
+        },
+        {
+          "id": "node",
+          "label": "node fetch",
+          "language": "JavaScript (node)",
+          "cmd": "node -e \"fetch('http://127.0.0.1:8800/').then(r=>r.text()).then(t=>process.stdout.write(t))\""
+        },
+        {
+          "id": "python",
+          "label": "python urllib",
+          "language": "Python",
+          "cmd": "python3 -I -c \"import sys,urllib.request;sys.stdout.buffer.write(urllib.request.urlopen('http://127.0.0.1:8800/').read())\""
+        }
+      ]
+    },
+    {
+      "name": "http_endpoints",
+      "type": "http",
+      "runs": 12,
+      "warmup": 1,
+      "urls": ["http://127.0.0.1:8800/", "http://127.0.0.1:8800/index.html"]
+    }
+  ]
+}

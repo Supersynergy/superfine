@@ -1,6 +1,8 @@
 # Superfine 3.2.0
 
 - Compare up to eight HTTP endpoints in one `superfine http` run. Requests run in balanced rounds; every endpoint gets median, p95 and TTFB statistics plus a paired change verdict against the first endpoint, using a family-wise interval and `--noise-pct`. `--warmup N` runs excluded priming requests per endpoint, and `--compressed` lets curl negotiate gzip or brotli like a browser so timing and transferred bytes reflect real clients. Single-endpoint reports keep their fields and add `warmup`, `first_warmup_ms` and `compressed`.
+- Read comparison reports through `superfine mcp`, including the result for every endpoint.
+- Compare tools written in any language with `tools/tool-bench.ts`. It reads a JSON manifest, checks each command's output before timing and runs `race` or `http`. See [tool bench](benchmarks/tool-bench/README.md).
 
 # Superfine 3.1.0
 

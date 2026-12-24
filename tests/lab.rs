@@ -542,8 +542,63 @@ fn http_compares_multiple_endpoints_in_balanced_rounds() {
     assert_eq!(results[1]["successful"], 8);
     assert_eq!(results[0]["bytes_median"].as_f64(), Some(2.0));
     assert_eq!(results[1]["vs_first"]["verdict"], "slower");
-    assert!(results[1]["vs_first"]["change_pct"]["median"].as_f64().unwrap() > 0.);
+    assert!(
+        results[1]["vs_first"]["change_pct"]["median"]
+            .as_f64()
+            .unwrap()
+            > 0.
+    );
     assert!(!v.to_string().contains("hidden"));
+
+    // The MCP summary of a comparison keeps the per-endpoint results.
+    let d = tempdir().unwrap();
+    let saved = d.path().join("http.json");
+    std::fs::write(&saved, &out.get_output().stdout).unwrap();
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"superfine_report","arguments":{}}}),
+    ]
+    .map(|v| v.to_string())
+    .join("\n");
+    let reply = sf()
+        .arg("mcp")
+        .arg(&saved)
+        .write_stdin(input + "\n")
+        .assert()
+        .success();
+    let raw = std::str::from_utf8(&reply.get_output().stdout).unwrap();
+    let last: Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+    let data = &last["result"]["structuredContent"]["data"];
+    assert_eq!(data["rounds"], 8);
+    assert_eq!(data["results"][1]["vs_first"]["verdict"], "slower");
+    assert!(data["results"][0].get("samples").is_none());
+}
+
+#[test]
+fn http_rejects_jobs_for_comparisons_before_any_request() {
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let url = format!("http://{}/", socket.local_addr().unwrap());
+    sf().env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .args([
+            "http",
+            "--jobs",
+            "2",
+            "--warmup",
+            "1",
+            "--timeout-ms",
+            "500",
+        ])
+        .args([&url, &url])
+        .assert()
+        .failure()
+        .stderr(contains("only supported with a single URL"));
+    assert_eq!(
+        socket.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }
 
 #[cfg(unix)]

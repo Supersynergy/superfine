@@ -333,7 +333,7 @@ pub struct Stats {
 
 impl Stats {
     pub fn change_from(&self, reference: &Self) -> Option<f64> {
-        (reference.mean != 0.0).then(|| 100.0 * (self.mean / reference.mean - 1.0))
+        (reference.mean != 0.0).then_some(100.0 * (self.mean / reference.mean - 1.0))
     }
 
     pub fn format_change_from(&self, reference: &Self) -> String {

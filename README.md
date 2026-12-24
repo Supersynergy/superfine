@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/superfine.png" width="100%" alt="Superfine 3.0 — a stream of light passing through a timing plane">
+  <img src="docs/assets/superfine.png" width="100%" alt="Superfine 3.1 — a stream of light passing through a timing plane">
 </p>
 
 <p align="center"><strong>Benchmark commands, sessions and HTTP requests. Check the answers before calling a winner.</strong></p>
@@ -72,6 +72,8 @@ superfine tune docs/examples/rankings.jsonl --min-recall 1 --min-ndcg 0.9
 ```sh
 superfine agent-tune docs/examples/agent-runs.jsonl
 ```
+
+![agent-tune on a synthetic example: large is beaten on cost, tokens and time, small fails a task, small-checked is picked and passes the holdout](docs/assets/agent-tune.svg)
 
 [Fields, limits and objectives →](docs/ranking.md#agent-configurations)
 

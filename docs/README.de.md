@@ -37,6 +37,8 @@ Für Coding-Agenten übernimmt das `agent-tune`. Du gibst je erledigter Aufgabe 
 superfine agent-tune docs/examples/agent-runs.jsonl
 ```
 
+![agent-tune mit erfundenen Beispieldaten: large ist teurer und langsamer, small besteht eine Aufgabe nicht, small-checked wird gewählt und besteht die Kontrollaufgabe](assets/agent-tune.svg)
+
 Hier scheitert die billigste Einstellung an einer Aufgabe. Gewählt wird die günstigste, die beide schafft, und danach an einer dritten Aufgabe geprüft. Auch dieses Beispiel ist konstruiert.
 
 ## Mehrere Eingaben bündeln

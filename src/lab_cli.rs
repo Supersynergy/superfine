@@ -186,13 +186,34 @@ fn lab_commands() -> Vec<Command> {
         )),
         report(
             cmd("http", "Measure bounded HTTP(S) GET requests with curl")
-                .arg(arg(
-                    "url",
-                    "Endpoint. No redirects, no embedded credentials.",
-                ))
+                .arg(
+                    arg(
+                        "url",
+                        "One to eight endpoints; two or more are compared in balanced rounds. No redirects, no embedded credentials.",
+                    )
+                    .num_args(1..=8),
+                )
                 .arg(runs("5"))
                 .arg(timeout())
-                .arg(num("jobs", "1", 1, 8, "Maximum concurrent GETs")),
+                .arg(num(
+                    "jobs",
+                    "1",
+                    1,
+                    8,
+                    "Maximum concurrent GETs (single URL)",
+                ))
+                .arg(num(
+                    "warmup",
+                    "0",
+                    0,
+                    1000,
+                    "Excluded warmup requests per endpoint",
+                ))
+                .arg(flag(
+                    "compressed",
+                    "Ask curl to request and decode compressed responses like a browser",
+                ))
+                .arg(opt("noise-pct", "Minimum meaningful relative change in percent").default_value("1")),
         ),
         report(
             cmd(

@@ -1,8 +1,9 @@
-use super::{direct, emit, integer, read_file, stats::describe, text, words};
+use super::{direct, emit, integer, race::order, read_file, required_number, stats::{describe, verdict}, text, words};
 use anyhow::{bail, ensure, Context, Result};
 use clap::ArgMatches;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::fmt::Write as _;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -123,24 +124,43 @@ pub(super) fn session(args: &ArgMatches) -> Result<()> {
     )
 }
 
-fn get(url: &str, timeout: f64) -> Result<Value> {
+fn validate_url(url: &str) -> Result<()> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .context("expected HTTP(S) URL")?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    ensure!(
+        !authority.is_empty()
+            && !authority.contains('@')
+            && !url.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "invalid URL or embedded credentials"
+    );
+    Ok(())
+}
+
+fn get(url: &str, timeout: f64, compressed: bool) -> Result<Value> {
     let devnull = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let output = Command::new("curl")
-        .args([
-            "--disable",
-            "--globoff",
-            "--silent",
-            "--proto",
-            "=http,https",
-            "--max-time",
-            &timeout.to_string(),
-            "--output",
-            devnull,
-            "--write-out",
-            "%{http_code} %{time_starttransfer} %{time_total} %{size_download}",
-            "--url",
-            url,
-        ])
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "--disable",
+        "--globoff",
+        "--silent",
+        "--proto",
+        "=http,https",
+        "--max-time",
+        &timeout.to_string(),
+        "--output",
+        devnull,
+        "--write-out",
+        "%{http_code} %{time_starttransfer} %{time_total} %{size_download}",
+        "--url",
+        url,
+    ]);
+    if compressed {
+        cmd.arg("--compressed");
+    }
+    let output = cmd
         .stdin(Stdio::null())
         .output()
         .context("http requires curl in PATH")?;
@@ -157,68 +177,167 @@ fn get(url: &str, timeout: f64) -> Result<Value> {
     )
 }
 
+fn metric(samples: &[Value], key: &str) -> Vec<f64> {
+    samples
+        .iter()
+        .filter(|s| s["ok"] == true)
+        .filter_map(|s| s[key].as_f64())
+        .collect()
+}
+
 pub(super) fn http(args: &ArgMatches) -> Result<()> {
-    let url = text(args, "url");
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .context("expected HTTP(S) URL")?;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    ensure!(
-        !authority.is_empty()
-            && !authority.contains('@')
-            && !url.chars().any(|c| c.is_control() || c.is_whitespace()),
-        "invalid URL or embedded credentials"
-    );
+    let urls = args
+        .get_many::<String>("url")
+        .context("expected at least one URL")?
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    ensure!((1..=8).contains(&urls.len()), "expected 1 to 8 URLs");
+    for url in &urls {
+        validate_url(url)?;
+    }
     let runs = integer(args, "runs");
     let jobs = integer(args, "jobs").min(runs);
     let timeout = integer(args, "timeout-ms") as f64 / 1000.;
-    let start = Instant::now();
-    let samples = thread::scope(|scope| -> Result<Vec<Value>> {
-        let workers = (0..jobs)
-            .map(|k| {
-                scope.spawn(move || {
-                    (k..runs)
-                        .step_by(jobs)
-                        .map(|_| get(url, timeout))
-                        .collect::<Result<Vec<_>>>()
-                })
-            })
-            .collect::<Vec<_>>();
-        let mut v = vec![];
-        for worker in workers {
-            v.extend(
-                worker
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("HTTP worker failed"))??,
-            );
+    let warmup = integer(args, "warmup");
+    let compressed = args.get_flag("compressed");
+    let mut first_warmup = None;
+    for round in 0..warmup {
+        for (i, url) in urls.iter().enumerate() {
+            let s = get(url, timeout, compressed)?;
+            if round == 0 && i == 0 && s["ok"] == true {
+                first_warmup = s["ms"].as_f64();
+            }
         }
-        Ok(v)
-    })?;
+    }
+    if urls.len() == 1 {
+        let url = urls[0];
+        let start = Instant::now();
+        let samples = thread::scope(|scope| -> Result<Vec<Value>> {
+            let workers = (0..jobs)
+                .map(|k| {
+                    scope.spawn(move || {
+                        (k..runs)
+                            .step_by(jobs)
+                            .map(|_| get(url, timeout, compressed))
+                            .collect::<Result<Vec<_>>>()
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut v = vec![];
+            for worker in workers {
+                v.extend(
+                    worker
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("HTTP worker failed"))??,
+                );
+            }
+            Ok(v)
+        })?;
+        let wall = start.elapsed().as_secs_f64();
+        let times = metric(&samples, "ms");
+        let ok = times.len();
+        let stats = (!times.is_empty()).then(|| describe(times, 0.05));
+        let rps = ok as f64 / wall;
+        let message = format!(
+            "{ok}/{runs} successful  ·  {rps:.2} accepted/s  ·  p95 {} ms",
+            stats
+                .as_ref()
+                .map_or_else(|| "n/a".into(), |s| format!("{:.3}", s.p95))
+        );
+        emit(
+            args,
+            "http",
+            json!({"requests":runs,"jobs":jobs,"successful":ok,"success_per_second":rps,
+            "error_rate":(runs-ok) as f64/runs as f64,"latency_ms":stats,"samples":samples,
+            "wall_ms":wall*1000.,"warmup":warmup,"first_warmup_ms":first_warmup,"compressed":compressed}),
+            &message,
+        )?;
+        if ok != runs {
+            bail!("{} requests failed", runs - ok)
+        }
+        return Ok(());
+    }
+    ensure!(jobs == 1, "--jobs is only supported with a single URL");
+    let n = urls.len();
+    let noise = required_number(args, "noise-pct", 100.)?;
+    let alpha = 0.05 / (2 * n - 1) as f64;
+    let start = Instant::now();
+    let mut series: Vec<Vec<Value>> = (0..n).map(|_| Vec::with_capacity(runs)).collect();
+    for round in 0..runs {
+        for i in order(n, round) {
+            let s = get(urls[i], timeout, compressed)
+                .with_context(|| format!("endpoint #{}, round {}", i + 1, round + 1))?;
+            series[i].push(s);
+        }
+    }
     let wall = start.elapsed().as_secs_f64();
-    let times: Vec<f64> = samples
-        .iter()
-        .filter(|v| v["ok"] == true)
-        .filter_map(|v| v["ms"].as_f64())
-        .collect();
-    let ok = times.len();
-    let stats = (!times.is_empty()).then(|| describe(times, 0.05));
-    let rps = ok as f64 / wall;
-    let message = format!(
-        "{ok}/{runs} successful  ·  {rps:.2} accepted/s  ·  p95 {} ms",
-        stats
-            .as_ref()
-            .map_or_else(|| "n/a".into(), |s| format!("{:.3}", s.p95))
+    let mut rows = Vec::new();
+    let mut message = format!(
+        "{runs} rounds × {n} endpoints  ·  balanced order  ·  {warmup} warmup  ·  {}\n\n   median       p95   ok   vs #1\n",
+        if compressed { "compressed" } else { "plain" }
     );
+    let mut failed = 0usize;
+    for (i, samples) in series.iter().enumerate() {
+        let times = metric(samples, "ms");
+        let ok = times.len();
+        failed += runs - ok;
+        let stats = (!times.is_empty()).then(|| describe(times, alpha));
+        let ttfb = metric(samples, "ttfb_ms");
+        let ttfb_stats = (!ttfb.is_empty()).then(|| describe(ttfb, alpha));
+        let mut bytes = metric(samples, "bytes");
+        bytes.sort_unstable_by(f64::total_cmp);
+        let bytes_median = if bytes.is_empty() {
+            None
+        } else {
+            Some(bytes[(bytes.len() - 1) / 2] * 0.5 + bytes[bytes.len() / 2] * 0.5)
+        };
+        let rps = ok as f64 / wall;
+        let vs = if i == 0 {
+            None
+        } else {
+            let deltas: Vec<f64> = samples
+                .iter()
+                .zip(&series[0])
+                .filter(|(b, a)| b["ok"] == true && a["ok"] == true)
+                .filter_map(|(b, a)| {
+                    let (bm, am) = (b["ms"].as_f64()?, a["ms"].as_f64()?);
+                    (am > 0.).then(|| 100. * (bm / am - 1.))
+                })
+                .collect();
+            (!deltas.is_empty()).then(|| {
+                let d = describe(deltas, alpha);
+                let decision = verdict(d.median_ci, noise);
+                json!({"change_pct": d, "verdict": decision})
+            })
+        };
+        let med = stats.as_ref().map_or(f64::NAN, |s| s.median);
+        let p95 = stats.as_ref().map_or(f64::NAN, |s| s.p95);
+        write!(message, "#{:<2} {:>9.3} {:>9.3}  {ok}/{runs}", i + 1, med, p95)?;
+        if let Some(v) = &vs {
+            let change = v["change_pct"]["median"].as_f64().unwrap_or(f64::NAN);
+            write!(
+                message,
+                "   {:+6.2}%  {}",
+                change,
+                v["verdict"].as_str().unwrap_or("inconclusive")
+            )?;
+        }
+        writeln!(message)?;
+        rows.push(json!({"index":i+1,"requests":runs,"successful":ok,
+            "error_rate":(runs-ok) as f64/runs as f64,"success_per_second":rps,
+            "latency_ms":stats,"ttfb_ms":ttfb_stats,"bytes_median":bytes_median,
+            "vs_first":vs,"samples":samples}));
+    }
     emit(
         args,
         "http",
-        json!({"requests":runs,"jobs":jobs,"successful":ok,"success_per_second":rps,
-        "error_rate":(runs-ok) as f64/runs as f64,"latency_ms":stats,"samples":samples,"wall_ms":wall*1000.}),
+        json!({"urls":n,"rounds":runs,"requests":runs*n,"jobs":1,"warmup":warmup,
+        "first_warmup_ms":first_warmup,"compressed":compressed,"noise_pct":noise,
+        "alpha_per_interval":alpha,"results":rows,"wall_ms":wall*1000.}),
         &message,
     )?;
-    if ok != runs {
-        bail!("{} requests failed", runs - ok)
+    if failed != 0 {
+        bail!("{failed} requests failed")
     }
     Ok(())
 }

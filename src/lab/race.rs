@@ -48,7 +48,7 @@ pub(super) fn measure(argv: &[String], energy: Option<&str>) -> Result<Sample> {
     })
 }
 
-fn order(n: usize, round: usize) -> impl Iterator<Item = usize> {
+pub(super) fn order(n: usize, round: usize) -> impl Iterator<Item = usize> {
     // A B, B A for two. Rotate the first item after a reversed pair
     // for larger sets so every command eventually visits every position.
     let rotation = if n > 2 { round / 2 } else { 0 };

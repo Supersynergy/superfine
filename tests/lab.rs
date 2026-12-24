@@ -46,7 +46,7 @@ fn self_describing_help_and_validation() {
     sf().arg("--version")
         .assert()
         .success()
-        .stdout(contains("superfine 3.1.0"));
+        .stdout(contains("superfine 3.2.0"));
     sf().arg("--help")
         .assert()
         .success()
@@ -440,6 +440,109 @@ fn http_counts_errors_and_bytes_without_recording_the_url() {
     assert_eq!(v["data"]["error_rate"], 0.5);
     assert_eq!(v["data"]["latency_ms"]["count"], 1);
     assert_eq!(v["data"]["samples"][0]["bytes"], 2);
+    assert!(!v.to_string().contains("hidden"));
+}
+
+#[cfg(unix)]
+#[test]
+fn http_warmup_and_compressed_request_realistic_transfer() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex},
+    };
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/?secret=hidden", socket.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_srv = seen.clone();
+    let _server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut client, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&client);
+            let mut headers = String::new();
+            while reader.read_line(&mut headers).unwrap() > 0 && !headers.ends_with("\r\n\r\n") {}
+            seen_srv.lock().unwrap().push(headers.to_lowercase());
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            )
+            .unwrap();
+        }
+    });
+    let out = sf()
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .args([
+            "http",
+            "-r",
+            "2",
+            "--warmup",
+            "1",
+            "--compressed",
+            "--json",
+            &url,
+        ])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["data"]["warmup"], 1);
+    assert_eq!(v["data"]["compressed"], true);
+    assert_eq!(v["data"]["requests"], 2);
+    assert_eq!(v["data"]["successful"], 2);
+    assert!(v["data"]["first_warmup_ms"].is_number());
+    assert_eq!(v["data"]["samples"].as_array().unwrap().len(), 2);
+    let headers = seen.lock().unwrap();
+    assert_eq!(headers.len(), 3);
+    assert!(headers.iter().all(|h| h.contains("accept-encoding")));
+    assert!(!v.to_string().contains("hidden"));
+}
+
+#[cfg(unix)]
+#[test]
+fn http_compares_multiple_endpoints_in_balanced_rounds() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let fast = format!("http://{addr}/fast?secret=hidden");
+    let slow = format!("http://{addr}/slow?secret=hidden");
+    let _server = thread::spawn(move || {
+        for _ in 0..16 {
+            let (mut client, _) = socket.accept().unwrap();
+            let mut reader = BufReader::new(&client);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut headers = String::new();
+            while reader.read_line(&mut headers).unwrap() > 0 && !headers.ends_with("\r\n\r\n") {}
+            if line.contains("/slow") {
+                thread::sleep(Duration::from_millis(20));
+            }
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+            )
+            .unwrap();
+        }
+    });
+    let out = sf()
+        .env("NO_PROXY", "127.0.0.1")
+        .env("no_proxy", "127.0.0.1")
+        .args(["http", "-r", "8", "--json", &fast, &slow])
+        .assert()
+        .success();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let results = v["data"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(v["data"]["rounds"], 8);
+    assert_eq!(results[0]["successful"], 8);
+    assert_eq!(results[1]["successful"], 8);
+    assert_eq!(results[0]["bytes_median"].as_f64(), Some(2.0));
+    assert_eq!(results[1]["vs_first"]["verdict"], "slower");
+    assert!(results[1]["vs_first"]["change_pct"]["median"].as_f64().unwrap() > 0.);
     assert!(!v.to_string().contains("hidden"));
 }
 

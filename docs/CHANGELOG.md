@@ -1,3 +1,7 @@
+# Superfine 3.2.0
+
+- Compare up to eight HTTP endpoints in one `superfine http` run. Requests run in balanced rounds; every endpoint gets median, p95 and TTFB statistics plus a paired change verdict against the first endpoint, using a family-wise interval and `--noise-pct`. `--warmup N` runs excluded priming requests per endpoint, and `--compressed` lets curl negotiate gzip or brotli like a browser so timing and transferred bytes reflect real clients. Single-endpoint reports keep their fields and add `warmup`, `first_warmup_ms` and `compressed`.
+
 # Superfine 3.1.0
 
 - Choose an agent configuration with `agent-tune`. It reads finished runs with verdict, time, tokens and cost, drops configurations that fail your pass rate or limits, and picks from the Pareto front by cost, tokens, latency or a balance of the three. The pick must also pass on separate tasks. See [agent configurations](ranking.md#agent-configurations).

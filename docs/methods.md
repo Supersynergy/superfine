@@ -66,11 +66,14 @@ The `signal` field is a triage hint. CPU/wall ≥ 0.85 gives `high_cpu_share`. O
 printf 'alpha\nbeta\ngamma\n' > requests.txt
 superfine session --input requests.txt --expect requests.txt 'cat'
 superfine http --jobs 2 -r 6 --timeout-ms 3000 http://127.0.0.1:8080/health
+superfine http -r 12 --warmup 1 --compressed https://a.example/ https://b.example/
 ```
 
 A session starts one worker, writes one line, waits for one flushed line, then repeats. Input and expected output are UTF-8, up to 1,000 lines (<1 MiB per line, 8 MiB per file). Close stdout and exit on EOF. `--expect` enforces exact replies apart from line endings. Missing, extra or late replies fail. `session_ms` includes process startup and shutdown. `first_ms` starts with the first write. `warm_ms` excludes the first response. For custom instrumentation, see [latency inside a session](reference/sessions.md).
 
-Use HTTP only on endpoints you own or are authorized to measure. Each GET launches a fresh `curl` from PATH, without config files, URL expansion or redirects. Only 2xx responses count as successes. `--jobs` accepts 1–8. Response latency and time to first byte come from curl; successful requests per second include process overhead. Downloaded bytes are response body bytes, not total traffic. Proxy environment variables still apply. The report excludes the URL. Any failed request produces a report and a nonzero exit.
+Use HTTP only on endpoints you own or are authorized to measure. Each GET launches a fresh `curl` from PATH, without config files, URL expansion or redirects. Only 2xx responses count as successes. `--jobs` accepts 1–8 for a single URL. Response latency and time to first byte come from curl; successful requests per second include process overhead. Downloaded bytes are response body bytes, not total traffic. Proxy environment variables still apply. The report excludes the URL. Any failed request produces a report and a nonzero exit.
+
+Pass two to eight URLs to compare them in balanced rounds (A B, B A, rotating for larger sets). Each endpoint gets median, p95 and TTFB distributions plus a paired change against the first endpoint, with a family-wise median interval and a `--noise-pct` verdict. `--jobs` must be 1 in comparison mode. `--warmup N` runs N excluded requests per endpoint before measurement and records `first_warmup_ms`. `--compressed` passes `--compressed` to curl so gzip or brotli responses are negotiated and decoded like a browser; reported bytes are then the transferred compressed body, not the decoded size.
 
 ## Resumable sweeps
 

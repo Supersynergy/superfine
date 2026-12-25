@@ -106,6 +106,20 @@ The first value of each `--param` is the baseline. An empty value drops the argu
 - The confirmation has an early look at half the rounds. The final interval is the one at α = 0.05; because the sample count is discrete it spends less than 5%, and the early look gets exactly the unused rest (union bound, 5% in total). A result that is already `faster` or `slower` at the early look ends the confirmation there, at half the cost. Otherwise all rounds run and the final interval is the same as without an early look. Where the unused rest is too small for an interval at half the rounds (for example 6 to 10, 12 and 17 rounds), there is only the final look. The report lists `planned_looks`, `alpha_per_look`, `planned_rounds`, the `rounds` actually run and `stopped` (`early` or `planned`).
 - `--metric cpu` minimizes CPU time, which is steadier than wall time on a busy host.
 
+### Many inputs, your own quality check
+
+```sh
+superfine supertune --input train.txt --holdout unseen.txt \
+  --check-cmd 'grep -q Price' --min-pass-rate 0.9 \
+  --param 't=chrome131,firefox135' 'bunst {input} --engine bunst --impersonate {t} --fail'
+```
+
+- `{input}` is replaced by each line of `--input`, without a shell. One measurement runs every line, so times add up and cost grows with the number of lines.
+- `--check-cmd` reads stdout; exit 0 accepts it, and `SUPERFINE_INPUT` holds the line. It runs once per candidate and input, not on every timed run. Every timed run must still exit 0.
+- `--holdout` lines must differ from `--input`. The winner has to pass the check on them, and the fresh confirmation rounds use them.
+- `--build 'CMD {x}'` runs once per candidate, baseline included, and is not timed. Write each variant to its own output path, because candidates are measured in alternation.
+- `--metric memory` minimizes peak RSS (the largest over all inputs); `--max-rss-mib` rejects candidates above a cap.
+
 ## Optional engines
 
 ```sh

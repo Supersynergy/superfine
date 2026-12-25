@@ -1614,3 +1614,61 @@ fn output_file_is_preserved_and_shell_calibration_still_fails_with_ignore_failur
         .failure()
         .stderr(contains("Could not measure shell execution time"));
 }
+
+#[cfg(unix)]
+#[test]
+fn search_tunes_across_inputs_with_a_check_command_and_holdout() {
+    let d = tempdir().unwrap();
+    fs::write(d.path().join("train"), "a\nb\n").unwrap();
+    fs::write(d.path().join("unseen"), "c\n").unwrap();
+    let base = ["supertune", "-r", "2", "--confirm", "10", "--json", "--dir"];
+    let run = |command: &str| {
+        let mut c = sf();
+        c.args(base)
+            .arg(d.path())
+            .args(["--input"])
+            .arg(d.path().join("train"))
+            .arg("--holdout")
+            .arg(d.path().join("unseen"))
+            .args([
+                "--check-cmd",
+                "grep -q ok",
+                "--param",
+                "pause=0.1,0",
+                command,
+            ]);
+        c
+    };
+    let data = report(&mut run("sh -c 'sleep {pause}; echo ok-{input}'"));
+    assert_eq!(data["winner"]["pause"], "0");
+    assert_eq!(data["holdout_passed"], true);
+    assert_eq!(data["accepted"], true);
+    // Fast and right on the training lines, wrong on the unseen one.
+    run("sh -c 'sleep {pause}; [ {pause} = 0 ] && [ {input} = c ] || echo ok'")
+        .assert()
+        .failure()
+        .stdout(contains("\"holdout_passed\":false"));
+}
+
+#[cfg(unix)]
+#[test]
+fn search_builds_each_candidate_once_and_enforces_the_memory_cap() {
+    let d = tempdir().unwrap();
+    let args = ["search", "-r", "2", "--confirm", "10", "--json", "--dir"];
+    let data = report(sf().args(args).arg(d.path()).args([
+        "--build",
+        "sh -c 'echo {pause} >> built; echo sleep {pause} > run-{pause}'",
+        "--param",
+        "pause=0.1,0",
+        "sh run-{pause}",
+    ]));
+    assert_eq!(data["winner"]["pause"], "0");
+    let built = fs::read_to_string(d.path().join("built")).unwrap();
+    assert_eq!(built.lines().count(), 2);
+    sf().args(args)
+        .arg(d.path())
+        .args(["--max-rss-mib", "0.001", "--param", "x=1,2", "echo {x}"])
+        .assert()
+        .failure()
+        .stderr(contains("exceeds --max-rss-mib"));
+}

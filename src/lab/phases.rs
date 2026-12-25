@@ -46,7 +46,7 @@ pub(super) struct Probe {
     idle: Option<Duration>,
     timeout: Duration,
     tree: bool,
-    dir: Option<PathBuf>,
+    pub dir: Option<PathBuf>,
     prepare: Option<Vec<String>>,
 }
 
@@ -66,6 +66,8 @@ pub(super) struct Trace {
     pub points: Vec<Point>,
     pub cpu_ms: Option<f64>,
     pub rss_bytes: Option<u64>,
+    /// Main process: ready to run, waiting for a CPU.
+    pub queued_ms: Option<f64>,
     pub stopped: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tree: Vec<Event>,
@@ -742,6 +744,7 @@ pub(super) fn observe(argv: &[String], probe: &Probe) -> Result<Trace> {
     group::release(root);
     // Read disk I/O before reaping; proc_pid_rusage cannot inspect a reaped PID.
     let exit_io = watch::io_bytes(root);
+    let queued_ms = watch::queued_ms(root);
     let (cpu_ms, rss_bytes, status) = crate::timer::reap(child)?;
 
     let mut seen = shared.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -800,6 +803,7 @@ pub(super) fn observe(argv: &[String], probe: &Probe) -> Result<Trace> {
         points,
         cpu_ms,
         rss_bytes,
+        queued_ms,
         stopped,
         tree,
     })
@@ -997,6 +1001,13 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                     .map_or_else(String::new, |b| format!(", {}", kind(b)))
             )?;
         }
+        let queued = middle(traces.iter().filter_map(|t| t.queued_ms).collect());
+        if let Some(q) = queued.filter(|q| *q >= 1.) {
+            writeln!(
+                message,
+                "          main process queued for a CPU: {q:.1} ms"
+            )?;
+        }
         if let Some(tree) = traces.first().map(|t| &t.tree).filter(|t| !t.is_empty()) {
             writeln!(message, "          processes in round 1:")?;
             for e in tree.iter().take(40) {
@@ -1017,7 +1028,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             }
         }
         rows.push(
-            json!({"command":commands[i],"phases":phases,"longest_step":largest.1,
+            json!({"command":commands[i],"phases":phases,"longest_step":largest.1,"queued_ms":queued,
             "peak_rss_bytes":traces.iter().filter_map(|t| t.rss_bytes).max(),"samples":traces}),
         );
     }

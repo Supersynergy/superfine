@@ -2,23 +2,24 @@
 //! successive halving or by Rustuna; every value is a paired change against the
 //! baseline, and the winner has to repeat its gain in fresh rounds.
 use super::{
-    capture, emit, engines,
+    direct, emit, engines,
     import::fingerprint,
-    integer,
+    integer, number,
     phases::{load, load_note, observe, Probe},
     race::order,
-    required_number,
+    read_input, required_number,
     stats::{describe, median, sequential_verdict, spent, verdict},
-    text, watch, words,
+    text, watch, words, LIMIT,
 };
 use anyhow::{bail, ensure, Context, Result};
 use clap::ArgMatches;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 const MAX_GRID: usize = 256;
@@ -251,13 +252,93 @@ impl StateLog {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Metric {
+    Wall,
+    Cpu,
+    Memory,
+}
+
+impl Metric {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Wall => "wall",
+            Self::Cpu => "cpu",
+            Self::Memory => "memory",
+        }
+    }
+}
+
+struct Check {
+    same_output: bool,
+    command: Option<Vec<String>>,
+    min_pass_rate: f64,
+}
+
+impl Check {
+    fn on(&self) -> bool {
+        self.same_output || self.command.is_some()
+    }
+}
+
+/// Stdout of one successful run, for the quality check.
+fn output(argv: &[String], dir: Option<&Path>) -> Result<Vec<u8>> {
+    let mut cmd = direct(argv);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd.stdout(Stdio::piped()).spawn()?;
+    let mut out = Vec::new();
+    child
+        .stdout
+        .take()
+        .context("missing stdout")?
+        .take(LIMIT + 1)
+        .read_to_end(&mut out)?;
+    if out.len() as u64 > LIMIT {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("output exceeds {LIMIT} bytes");
+    }
+    let status = child.wait()?;
+    ensure!(status.success(), "command failed: {status}");
+    Ok(out)
+}
+
+/// The check command reads the candidate's stdout; exit status 0 accepts it.
+fn judge(check: &[String], out: &[u8], input: &str, dir: Option<&Path>) -> Result<bool> {
+    let mut cmd = direct(check);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .env("SUPERFINE_INPUT", input)
+        .spawn()
+        .with_context(|| format!("could not run --check-cmd {}", check[0]))?;
+    // A check may stop reading early; only its exit status counts.
+    let _ = child
+        .stdin
+        .take()
+        .context("missing check stdin")?
+        .write_all(out);
+    Ok(child.wait()?.success())
+}
+
 struct Bench<'a> {
     template: Vec<String>,
     params: &'a [Param],
     probe: Probe,
     goal: &'a str,
-    cpu: bool,
-    expected: Option<Vec<u8>>,
+    metric: Metric,
+    /// Lines substituted for {input}; one empty line when no input file is given.
+    inputs: Vec<String>,
+    check: Check,
+    build: Option<Vec<String>>,
+    built: BTreeSet<Choice>,
+    max_rss_mib: Option<f64>,
+    /// Baseline stdout per input, for --check.
+    expected: Vec<Vec<u8>>,
     /// Log ratios to the baseline of the same round; None marks a rejected choice.
     ratios: BTreeMap<Choice, Option<Vec<f64>>>,
     executions: usize,
@@ -270,32 +351,114 @@ impl Bench<'_> {
         fill(&self.template, self.params, choice)
     }
 
-    fn once(&mut self, choice: &[usize]) -> Result<f64> {
-        self.executions += 1;
-        let trace = observe(&self.argv(choice), &self.probe)?;
-        let point = trace
-            .at(self.goal)
-            .with_context(|| format!("'{}' was not reached", self.goal))?;
-        let value = if self.cpu {
-            point.cpu_ms.context("CPU time is unavailable")?
-        } else {
-            point.ms
+    fn argv_for(&self, choice: &[usize], input: &str) -> Vec<String> {
+        let mut argv = self.argv(choice);
+        if !input.is_empty() {
+            for token in &mut argv {
+                *token = token.replace("{input}", input);
+            }
+        }
+        argv
+    }
+
+    fn ensure_built(&mut self, choice: &[usize]) -> Result<()> {
+        let Some(build) = &self.build else {
+            return Ok(());
         };
-        ensure!(value > 0., "measured value is not positive");
-        Ok(value)
+        if self.built.contains(choice) {
+            return Ok(());
+        }
+        let argv = fill(build, self.params, choice);
+        let mut cmd = direct(&argv);
+        if let Some(dir) = &self.probe.dir {
+            cmd.current_dir(dir);
+        }
+        let status = cmd
+            .status()
+            .with_context(|| format!("could not run --build {}", argv[0]))?;
+        ensure!(status.success(), "--build failed: {status}");
+        self.built.insert(choice.to_vec());
+        Ok(())
+    }
+
+    /// One measurement covers every input: times add up, memory takes the peak.
+    fn once(&mut self, choice: &[usize]) -> Result<f64> {
+        self.ensure_built(choice)?;
+        let mut total = 0f64;
+        for input in self.inputs.clone() {
+            self.executions += 1;
+            let trace = observe(&self.argv_for(choice, &input), &self.probe)?;
+            let rss = trace.rss_bytes.map(|b| b as f64 / 1_048_576.);
+            if let Some(cap) = self.max_rss_mib {
+                let used = rss.context("peak memory is unavailable")?;
+                ensure!(
+                    used <= cap,
+                    "peak memory {used:.1} MiB exceeds --max-rss-mib"
+                );
+            }
+            let point = trace
+                .at(self.goal)
+                .with_context(|| format!("'{}' was not reached", self.goal))?;
+            match self.metric {
+                Metric::Wall => total += point.ms,
+                Metric::Cpu => total += point.cpu_ms.context("CPU time is unavailable")?,
+                Metric::Memory => total = total.max(rss.context("peak memory is unavailable")?),
+            }
+        }
+        ensure!(total > 0., "measured value is not positive");
+        Ok(total)
+    }
+
+    /// Runs the baseline once per input and remembers what --check compares against.
+    fn reference(&mut self, base: &Choice) -> Result<()> {
+        if !self.check.on() {
+            return Ok(());
+        }
+        self.ensure_built(base)?;
+        self.expected.clear();
+        if self.check.same_output {
+            for input in self.inputs.clone() {
+                self.executions += 1;
+                let out = output(&self.argv_for(base, &input), self.probe.dir.as_deref())
+                    .context("the baseline failed")?;
+                self.expected.push(out);
+            }
+        } else {
+            ensure!(self.passes(base)?, "the baseline fails --check-cmd");
+        }
+        Ok(())
+    }
+
+    /// Does the choice reach the required share of accepted inputs?
+    fn passes(&mut self, choice: &Choice) -> Result<bool> {
+        if !self.check.on() {
+            return Ok(true);
+        }
+        if self.ensure_built(choice).is_err() {
+            return Ok(false);
+        }
+        let mut good = 0usize;
+        for (i, input) in self.inputs.clone().iter().enumerate() {
+            self.executions += 1;
+            let dir = self.probe.dir.as_deref();
+            let Ok(out) = output(&self.argv_for(choice, input), dir) else {
+                continue;
+            };
+            let accepted = match &self.check.command {
+                Some(check) => judge(check, &out, input, dir)?,
+                None => self.expected.get(i) == Some(&out),
+            };
+            good += usize::from(accepted);
+        }
+        Ok(good as f64 >= self.check.min_pass_rate * self.inputs.len() as f64)
     }
 
     fn admit(&mut self, choice: &Choice) -> bool {
         if let Some(known) = self.ratios.get(choice) {
             return known.is_some();
         }
-        let fits = match &self.expected {
-            Some(expected) => {
-                self.executions += 1;
-                capture(&self.argv(choice)).is_ok_and(|out| out == *expected)
-            }
-            None => true,
-        };
+        // A check command that cannot start was already reported for the baseline.
+        let fits = self.ensure_built(choice).is_ok() && self.passes(choice).unwrap_or(false);
         self.ratios.insert(choice.clone(), fits.then(Vec::new));
         if !fits {
             if let Some(log) = &mut self.state {
@@ -594,17 +757,72 @@ fn ask_rustuna(
 
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let template = words(text(args, "template"))?;
+    let build = args
+        .get_one::<String>("build")
+        .map(|c| words(c))
+        .transpose()?;
+    let used: Vec<String> = template
+        .iter()
+        .chain(build.iter().flatten())
+        .cloned()
+        .collect();
     let params = parse_params(
         args.get_many::<String>("param").into_iter().flatten(),
-        &template,
+        &used,
     )?;
+    let lines = |key: &str| -> Result<Vec<String>> {
+        let Some(path) = args.get_one::<String>(key) else {
+            return Ok(Vec::new());
+        };
+        let found: Vec<String> = read_input(path)?
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect();
+        ensure!(!found.is_empty(), "--{key} has no lines");
+        Ok(found)
+    };
+    let train = lines("input")?;
+    let holdout = lines("holdout")?;
+    let uses_input = template.iter().any(|t| t.contains("{input}"));
+    if train.is_empty() {
+        ensure!(holdout.is_empty(), "--holdout needs --input");
+    } else {
+        ensure!(uses_input, "the command does not use {{input}}");
+        ensure!(
+            params.iter().all(|p| p.name != "input"),
+            "--param input is reserved by --input"
+        );
+        ensure!(
+            holdout.iter().all(|l| !train.contains(l)),
+            "--holdout lines must not appear in --input"
+        );
+    }
+    let check = Check {
+        same_output: args.get_flag("check"),
+        command: args
+            .get_one::<String>("check-cmd")
+            .map(|c| words(c))
+            .transpose()?,
+        min_pass_rate: required_number(args, "min-pass-rate", 1.)?,
+    };
+    ensure!(
+        check.on() || check.min_pass_rate == 1.,
+        "--min-pass-rate needs --check or --check-cmd"
+    );
+    let max_rss_mib = number(args, "max-rss-mib", 1e9)?;
     let probe = Probe::from_args(args)?;
     let goal = text(args, "goal");
     ensure!(
         probe.knows(goal),
         "--goal '{goal}' is not measured; declare it with --mark"
     );
-    let cpu = text(args, "metric") == "cpu";
+    let metric = match text(args, "metric") {
+        "cpu" => Metric::Cpu,
+        "memory" => Metric::Memory,
+        _ => Metric::Wall,
+    };
+    let cpu = metric == Metric::Cpu;
     ensure!(
         !cpu || (cfg!(unix) && goal != "settled" && goal != "spawned"),
         "CPU time is unavailable for this goal"
@@ -623,19 +841,29 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let noise = required_number(args, "noise-pct", 100.)?;
     let base: Choice = vec![0; params.len()];
     let host = load();
-    let check_flag = args.get_flag("check");
     let (state, cached) = match args.get_one::<String>("state") {
         Some(path) => {
-            let key_bytes = serde_json::to_vec(&json!({
+            let mut identity = json!({
                 "template": template,
                 "params": params.iter().map(|p| (&p.name, &p.values)).collect::<Vec<_>>(),
                 "goal": goal,
                 "cpu": cpu,
-                "check": check_flag,
+                "check": check.same_output,
                 "engine": engine,
                 "sampler": sampler,
                 "seed": seed,
-            }))?;
+            });
+            // Added only when used, so earlier state files stay valid.
+            if !train.is_empty() {
+                identity["inputs"] = json!(train);
+            }
+            if check.command.is_some() || check.min_pass_rate != 1. {
+                identity["check_cmd"] = json!([check.command, check.min_pass_rate]);
+            }
+            if build.is_some() || max_rss_mib.is_some() || metric == Metric::Memory {
+                identity["limits"] = json!([build, max_rss_mib, metric.name()]);
+            }
+            let key_bytes = serde_json::to_vec(&identity)?;
             let key = format!("{:016x}", fingerprint(&[&key_bytes]));
             let (log, cached) = StateLog::open(path, &key)?;
             (Some(log), cached)
@@ -647,21 +875,31 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         params: &params,
         probe,
         goal,
-        cpu,
-        expected: None,
+        metric,
+        inputs: if train.is_empty() {
+            vec![String::new()]
+        } else {
+            train.clone()
+        },
+        check,
+        build,
+        built: BTreeSet::new(),
+        max_rss_mib,
+        expected: Vec::new(),
         ratios: cached,
         executions: 0,
         reused: 0,
         state,
     };
-    if check_flag {
-        bench.executions += 1;
-        bench.expected = Some(capture(&bench.argv(&base)).context("the baseline failed")?);
-    }
+    bench.reference(&base)?;
     let mut message = format!(
-        "baseline: {}\ngoal: {goal}, {} time  ·  engine: {engine}{}\n{}\n",
+        "baseline: {}\ngoal: {goal}, {}  ·  engine: {engine}{}\n{}\n",
         readable(&params, &base),
-        if cpu { "CPU" } else { "wall" },
+        match metric {
+            Metric::Wall => "wall time",
+            Metric::Cpu => "CPU time",
+            Metric::Memory => "peak memory",
+        },
         if engine == "rustuna" {
             format!(" ({sampler})")
         } else {
@@ -691,7 +929,14 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let mut proof = None;
     let mut seq_e_value: Option<f64> = None;
     let plan = confirm_plan(confirm);
-    if let Some(choice) = &winner {
+    // Inputs the search never saw decide whether the winner holds.
+    let mut holdout_passed = None;
+    if let (Some(choice), false) = (&winner, holdout.is_empty()) {
+        bench.inputs = holdout.clone();
+        bench.reference(&base)?;
+        holdout_passed = Some(bench.passes(choice)?);
+    }
+    if let Some(choice) = winner.as_ref().filter(|_| holdout_passed != Some(false)) {
         // Fresh rounds: the search picked this value because it looked good.
         let mut values = Vec::with_capacity(confirm);
         let mut result = None;
@@ -756,6 +1001,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             writeln!(message, "  {name}: {line}")?;
         }
     }
+    let unit = if metric == Metric::Memory {
+        "MiB"
+    } else {
+        "ms"
+    };
     match (&winner, &proof) {
         (Some(choice), Some((old, new, change, decision))) => {
             let interval = change.median_ci.map_or_else(
@@ -772,7 +1022,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             };
             write!(
                 message,
-                "\nwinner: {}\nconfirmed on {rounds}: {old:.1} → {new:.1} ms  ·  {:+.1}%  ·  {interval}  ·  {decision}",
+                "\nwinner: {}\nconfirmed on {rounds}: {old:.1} → {new:.1} {unit}  ·  {:+.1}%  ·  {interval}  ·  {decision}",
                 readable(&params, choice), change.median
             )?;
             if accepted {
@@ -783,6 +1033,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                 )?;
             }
         }
+        (Some(choice), None) => write!(
+            message,
+            "\nwinner: {}\nrejected: it fails the check on the holdout inputs",
+            readable(&params, choice)
+        )?,
         _ => message.push_str("\nno candidate beat the baseline"),
     }
     let (tried, rejected) = (bench.ratios.len(), bench.rejected());
@@ -795,7 +1050,8 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         args,
         "search",
         json!({"engine":engine,"sampler":if engine == "rustuna" { Some(sampler) } else { None },
-        "goal":goal,"metric":if cpu {"cpu"} else {"wall"},
+        "goal":goal,"metric":metric.name(),"unit":unit,
+        "inputs":train.len(),"holdout":holdout.len(),"holdout_passed":holdout_passed,
         "baseline":label(&params, &base),"candidates":tried,"rejected":rejected,
         "executions":bench.executions,"reused":bench.reused,"noise_pct":noise,
         "load":host.map(|(l, cpus)| json!({"one_minute":l,"cpus":cpus})),
@@ -817,7 +1073,8 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             "planned_looks":if sequential { (1..=confirm).collect::<Vec<_>>() } else { plan.iter().map(|(at, _)| *at).collect::<Vec<_>>() },
             "alpha_per_look":if sequential { vec![0.05; confirm] } else { plan.iter().map(|(_, alpha)| *alpha).collect::<Vec<_>>() },
             "stopped":if confirmed < confirm { "early" } else { "planned" },
-            "baseline_ms":old,"winner_ms":new,"change_pct":change,"verdict":decision})),
+            "baseline_ms":(unit == "ms").then_some(old),"winner_ms":(unit == "ms").then_some(new),
+            "baseline_mib":(unit == "MiB").then_some(old),"winner_mib":(unit == "MiB").then_some(new),"change_pct":change,"verdict":decision})),
         "accepted":accepted}),
         &message,
     )?;

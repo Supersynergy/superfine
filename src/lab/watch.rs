@@ -69,6 +69,11 @@ pub(super) fn io_bytes(root: i32) -> Option<(u64, u64)> {
     Some(io)
 }
 
+/// Time the main process was ready to run but had no CPU. Read before reaping.
+pub(super) fn queued_ms(pid: i32) -> Option<f64> {
+    sys::queued_ms(pid)
+}
+
 /// Host CPU model string when exposed by the OS without external processes.
 pub(super) fn cpu_model() -> Option<String> {
     sys::cpu_model()
@@ -164,6 +169,23 @@ mod sys {
             Some(ticks as f64 * tick_ms()),
             Some((u.ri_diskio_bytesread, u.ri_diskio_byteswritten)),
         )
+    }
+
+    pub fn queued_ms(pid: i32) -> Option<f64> {
+        let mut info = MaybeUninit::<libc::rusage_info_v4>::zeroed();
+        // SAFETY: the buffer has the layout requested by RUSAGE_INFO_V4.
+        let result =
+            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, info.as_mut_ptr().cast()) };
+        if result != 0 {
+            return None;
+        }
+        // SAFETY: zeroed storage, filled by the successful call.
+        let u = unsafe { info.assume_init() };
+        // Runnable time includes the time spent running.
+        let waited = u
+            .ri_runnable_time
+            .saturating_sub(u.ri_user_time + u.ri_system_time);
+        Some(waited as f64 * tick_ms())
     }
 
     pub fn cpu_model() -> Option<String> {
@@ -267,6 +289,12 @@ mod sys {
         r.zip(w)
     }
 
+    pub fn queued_ms(pid: i32) -> Option<f64> {
+        let raw = fs::read_to_string(format!("/proc/{pid}/schedstat")).ok()?;
+        let ns: u64 = raw.split_whitespace().nth(1)?.parse().ok()?;
+        Some(ns as f64 / 1e6)
+    }
+
     pub fn cpu_model() -> Option<String> {
         let raw = fs::read_to_string("/proc/cpuinfo").ok()?;
         raw.lines().find_map(|line| {
@@ -289,6 +317,9 @@ mod sys {
     }
     pub fn usage(_: i32) -> (Option<f64>, Option<(u64, u64)>) {
         (None, None)
+    }
+    pub fn queued_ms(_: i32) -> Option<f64> {
+        None
     }
     pub fn cpu_model() -> Option<String> {
         None

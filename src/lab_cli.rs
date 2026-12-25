@@ -479,6 +479,7 @@ fn lab_commands() -> Vec<Command> {
                     "search",
                     "Find faster options for a command; confirm the winner in fresh rounds",
                 )
+                .visible_alias("supertune")
                 .arg(arg("template", "Quoted command with {NAME} slots"))
                 .arg(
                     many(
@@ -507,8 +508,8 @@ fn lab_commands() -> Vec<Command> {
                 ))
                 .arg(opt("goal", "Phase to reach sooner").default_value("exit"))
                 .arg(
-                    opt("metric", "Time to minimize; cpu is steadier on a busy host")
-                        .value_parser(["wall", "cpu"])
+                    opt("metric", "What to minimize; cpu is steadier on a busy host, memory is peak RSS")
+                        .value_parser(["wall", "cpu", "memory"])
                         .default_value("wall"),
                 )
                 .arg(runs("3").help("Paired rounds per candidate; halving doubles them per rung"))
@@ -518,7 +519,13 @@ fn lab_commands() -> Vec<Command> {
                 .arg(flag(
                     "check",
                     "Reject candidates whose stdout differs from the baseline (8 MiB max)",
-                )),
+                ).conflicts_with("check-cmd"))
+                .arg(opt("check-cmd", "Quoted command that reads a candidate's stdout; exit 0 accepts it. SUPERFINE_INPUT holds the input line"))
+                .arg(opt("min-pass-rate", "Share of inputs that must pass the check, 0..=1").default_value("1"))
+                .arg(opt("input", "Lines substituted for {input}; one measurement runs all of them").value_hint(ValueHint::FilePath))
+                .arg(opt("holdout", "Unseen lines that check and confirm the winner").value_hint(ValueHint::FilePath))
+                .arg(opt("build", "Quoted command with {NAME} slots, run once per candidate before measuring, not timed"))
+                .arg(opt("max-rss-mib", "Reject candidates whose peak memory exceeds this many MiB")),
             ),
         ),
         cmd(

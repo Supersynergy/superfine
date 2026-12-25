@@ -284,11 +284,27 @@ impl Escape {
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .iter()
-        .enumerate()
-        .filter(|(_, b)| **b == needle[0])
-        .any(|(i, _)| haystack[i..].starts_with(needle))
+    let Some(&first) = needle.first() else {
+        return true;
+    };
+    let Some(last_start) = haystack.len().checked_sub(needle.len()) else {
+        return false;
+    };
+    let mut offset = 0;
+    while offset <= last_start {
+        let Some(rel) = haystack[offset..=last_start]
+            .iter()
+            .position(|&b| b == first)
+        else {
+            return false;
+        };
+        let at = offset + rel;
+        if haystack[at..at + needle.len()] == *needle {
+            return true;
+        }
+        offset = at + 1;
+    }
+    false
 }
 
 // Full-screen programs ask the terminal for its state and may wait for the reply.
@@ -319,7 +335,8 @@ fn scan(mut input: impl Read, shared: &Shared, mut terminal: Option<File>, tx: &
     let mut marks_done = vec![false; text_marks.len()];
     let mut remaining_marks = text_marks.len();
     let mut buf = vec![0u8; 65536];
-    let mut window: Vec<u8> = Vec::new();
+    let mut overlap: Vec<u8> = Vec::with_capacity(keep);
+    let mut bridge: Vec<u8> = Vec::with_capacity(keep * 2);
     let mut names: Vec<&str> = Vec::new();
     let mut escape = Escape::default();
     let mut first_output_seen = false;
@@ -344,19 +361,35 @@ fn scan(mut input: impl Read, shared: &Shared, mut terminal: Option<File>, tx: &
             names.push("first_text");
         }
         if remaining_marks > 0 {
-            window.extend_from_slice(chunk);
+            let check_bridge = !overlap.is_empty() && keep > 0;
+            if check_bridge {
+                bridge.clear();
+                bridge.extend_from_slice(&overlap);
+                bridge.extend_from_slice(&chunk[..chunk.len().min(keep)]);
+            }
             for (slot, (_, needle, name)) in text_marks.iter().enumerate() {
-                if !marks_done[slot] && contains(&window, needle) {
+                if !marks_done[slot]
+                    && ((check_bridge && contains(&bridge, needle)) || contains(chunk, needle))
+                {
                     marks_done[slot] = true;
                     remaining_marks -= 1;
                     names.push(name);
                 }
             }
-            if remaining_marks > 0 {
-                let excess = window.len().saturating_sub(keep);
-                window.drain(..excess);
+            if remaining_marks > 0 && keep > 0 {
+                if chunk.len() >= keep {
+                    overlap.clear();
+                    overlap.extend_from_slice(&chunk[chunk.len() - keep..]);
+                } else {
+                    let drop_n = (overlap.len() + chunk.len()).saturating_sub(keep);
+                    if drop_n > 0 {
+                        overlap.drain(..drop_n);
+                    }
+                    overlap.extend_from_slice(chunk);
+                }
             } else {
-                window.clear();
+                overlap.clear();
+                bridge.clear();
             }
         }
         if !names.is_empty() {
@@ -373,7 +406,9 @@ fn scan(mut input: impl Read, shared: &Shared, mut terminal: Option<File>, tx: &
                 }
             }
         }
-        let _ = tx.send(Signal::Output(at));
+        if shared.track_idle {
+            let _ = tx.send(Signal::Output(at));
+        }
     }
     let _ = tx.send(Signal::Eof);
 }

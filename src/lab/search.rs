@@ -522,18 +522,17 @@ fn ask_rustuna(
     log: &mut String,
 ) -> Result<(Option<Choice>, Option<Value>, Option<String>)> {
     let mut engine = Rustuna::start(bench.params, seed, sampler)?;
-    // Replay previously checkpointed evaluations so resumed studies keep their history.
-    let replayed: Vec<(Choice, Option<f64>)> = bench
+    // Replay previously checkpointed evaluations in one roundtrip so resumed studies keep history.
+    let replayed: Vec<Value> = bench
         .ratios
         .keys()
-        .cloned()
         .map(|c| {
-            let v = bench.value(&c);
-            (c, v)
+            let v = bench.value(c);
+            json!({"choice":c,"value":v})
         })
         .collect();
-    for (choice, value) in replayed {
-        engine.send(json!({"op":"replay","choice":choice,"value":value}))?;
+    if !replayed.is_empty() {
+        engine.send(json!({"op":"replay_batch","items":replayed}))?;
     }
     let mut best = bench
         .best()

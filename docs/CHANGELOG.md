@@ -1,3 +1,12 @@
+# Unreleased
+
+- Combine process-tree CPU time and macOS disk I/O collection into one `watch::usage()` pass per mark hit (1× `family()` + 1× `proc_pid_rusage` instead of 2×) and switch `family()` dedupe to a `HashSet` above 32 PIDs.
+- Make `phases::scan()` zero-copy on full chunks using a tiny boundary overlap buffer, stop extending/scanning/locking after all text marks are seen, tighten `contains()` to slice-based `position()`, and emit `Signal::Output` only when `--idle-ms` is active.
+- Make `optuna_shim.py`'s `__version__` lazy via PEP-562 `__getattr__` instead of eagerly importing `importlib.metadata` (cuts `import optuna` median 51.98 → 24.00 ms, RSS 24.02 → 16.31 MiB).
+- Batch checkpointed `search --state` history into one `replay_batch` IPC roundtrip and prebuild Rustuna distributions once per worker.
+- Precompute `{param}` slots once per `search::fill()` call instead of allocating inside the inner character loop.
+- Enable `[profile.release] trim-paths = "object"` (Rust 1.101.0; eliminates embedded local home paths in release binaries) and bump `rust-version` to `1.101.0`.
+
 # Superfine 3.4.0
 
 - Support the stateless `2026-07-28` MCP specification alongside the legacy `2025-11-25` handshake: `server/discover`, per-request `_meta["io.modelcontextprotocol/protocolVersion"]`, `-32022` unsupported-version errors, and `ttlMs`/`cacheScope` cache hints on `tools/list`.

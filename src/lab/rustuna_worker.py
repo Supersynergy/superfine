@@ -26,6 +26,34 @@ study = rustuna.create_study(
     sampler=sampler,
     load_if_exists=bool(storage),
 )
+distributions = {}
+for item in spec["params"]:
+    name, count, kind = item[0], item[1], item[2]
+    if kind in ("int", "ordinal"):
+        distributions[name] = rustuna.distributions.IntDistribution(0, count - 1)
+    else:
+        distributions[name] = rustuna.distributions.CategoricalDistribution(
+            list(range(count))
+        )
+
+
+def _add_replayed(choice, value):
+    params = {item[0]: chosen for item, chosen in zip(spec["params"], choice)}
+    if value is None:
+        rt = rustuna.create_trial(
+            params=params,
+            distributions=distributions,
+            state=rustuna.trial.TrialState.FAIL,
+        )
+    else:
+        rt = rustuna.create_trial(
+            params=params,
+            distributions=distributions,
+            value=value,
+        )
+    study.add_trial(rt)
+
+
 trial = None
 for line in sys.stdin:
     message = json.loads(line)
@@ -48,30 +76,10 @@ for line in sys.stdin:
             study.tell(trial.number, message["value"])
     elif op == "replay":
         # Replay completed observations directly without re-running or calling ask().
-        params = {}
-        distributions = {}
-        for item, chosen in zip(spec["params"], message["choice"]):
-            name, count, kind = item[0], item[1], item[2]
-            params[name] = chosen
-            if kind in ("int", "ordinal"):
-                distributions[name] = rustuna.distributions.IntDistribution(0, count - 1)
-            else:
-                distributions[name] = rustuna.distributions.CategoricalDistribution(
-                    list(range(count))
-                )
-        if message["value"] is None:
-            rt = rustuna.create_trial(
-                params=params,
-                distributions=distributions,
-                state=rustuna.trial.TrialState.FAIL,
-            )
-        else:
-            rt = rustuna.create_trial(
-                params=params,
-                distributions=distributions,
-                value=message["value"],
-            )
-        study.add_trial(rt)
+        _add_replayed(message["choice"], message["value"])
+    elif op == "replay_batch":
+        for entry in message["items"]:
+            _add_replayed(entry["choice"], entry["value"])
     elif op == "importance":
         try:
             reply = {"values": rustuna.importance.get_param_importances(study)}

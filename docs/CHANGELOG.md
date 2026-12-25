@@ -1,12 +1,12 @@
 # Superfine 3.3.0
 
 - Run agent setups against each other with `tournament`. Weak setups leave after a few tasks; the survivor meets your current setup on tasks nobody was selected on. Each run gets a fresh copy of the task folder and an independent check. `--budget-usd`, `--max-runs` and an append-only result file make long tournaments safe to stop and continue.
-- Improve setups in a loop: `propose` in the plan names a command that suggests new setups from training failures, `--generations` repeats the cycle within one error budget, and `--learn` remembers the champion for next time.
+- Improve setups in a loop: `propose` in the plan names a command that suggests new setups from training failures, `--generations` repeats the cycle within one error budget, and `--learn` remembers the champion for next time. The proposal request includes earlier generations in `archive`, `--patience N` stops on a plateau without a new champion, and the report adds `archive`, `stopped`, `generations_run` and a yield ledger (`tokens_spent`, `accepted_changes`, `tokens_per_accepted`).
 - Use results you already have. `import` reads promptfoo exports, Inspect logs and SynergyCoder bench ledgers, and `agent-tune -` reads rows from stdin.
 
 - See where a process spends its time with `phases`: spawn, first output, your own marks, file changes and exit, each with the CPU time used so far. `--tty` measures interactive programs, `--tree` lists helpers and replaced executables, `--agent claude|codex` marks the way to the first action.
-- Find faster options with `search`. It compares every candidate with the baseline in the same round, halves the field or asks Optuna, and accepts a winner only after fresh rounds.
-- Install Optuna, GEPA, DSPy, Opik or Rustuna with `init` and run them through `with`. Nothing is downloaded otherwise.
+- Find faster options with `search`. It compares every candidate with the baseline in the same round, halves the field or asks Rustuna, and accepts a winner only after fresh rounds. The `optuna` engine name is a compatibility alias backed by Rustuna.
+- Install Rustuna, GEPA, DSPy or Opik with `init` and run them through `with`. The Rustuna environment also provides `import optuna` for core study/trial APIs. Nothing is downloaded otherwise.
 - Read `phases`, `search` and `tournament` reports through `superfine mcp`.
 - Compare an `agent-tune` pick with your current setup using `--baseline`. The pick is accepted only if paired holdout tasks support an improvement; "unclear" keeps the baseline. `--tuning-cost-usd` reports after how many tasks the search has paid for itself.
 - Repeat tasks in `agent-tune` input. Runs are averaged per task, and tasks that pass only sometimes are listed. Exact copies of a row are still rejected.

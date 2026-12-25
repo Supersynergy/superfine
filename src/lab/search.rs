@@ -1,5 +1,5 @@
 //! Find a faster set of options for one command. Candidates are proposed by
-//! successive halving or by Optuna; every value is a paired change against the
+//! successive halving or by Rustuna; every value is a paired change against the
 //! baseline, and the winner has to repeat its gain in fresh rounds.
 use super::{
     capture, emit, engines, integer,
@@ -217,7 +217,7 @@ fn halve(bench: &mut Bench, base: &Choice, runs: usize, log: &mut String) -> Res
     let size: usize = bench.params.iter().map(|p| p.values.len()).product();
     ensure!(
         size <= MAX_GRID,
-        "{size} combinations exceed {MAX_GRID}; use --engine optuna"
+        "{size} combinations exceed {MAX_GRID}; use --engine rustuna"
     );
     let mut field: Vec<_> = grid(bench.params)
         .into_iter()
@@ -276,21 +276,21 @@ fn effect_of_each_value(bench: &Bench, base: &Choice, field: &[Choice]) -> Value
     Value::Object(out)
 }
 
-struct Optuna {
+struct Rustuna {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
 }
 
-impl Optuna {
+impl Rustuna {
     fn start(params: &[Param], seed: u64) -> Result<Self> {
-        let python = engines::ready_python("optuna")?;
+        let python = engines::ready_python("rustuna")?;
         let mut child = Command::new(python)
-            .args(["-I", "-c", include_str!("optuna_worker.py")])
+            .args(["-I", "-c", include_str!("rustuna_worker.py")])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
-            .context("could not start Optuna")?;
+            .context("could not start Rustuna")?;
         let input = child.stdin.take().context("missing engine stdin")?;
         let output = BufReader::new(child.stdout.take().context("missing engine stdout")?);
         let mut engine = Self {
@@ -304,22 +304,22 @@ impl Optuna {
     }
 
     fn send(&mut self, message: Value) -> Result<Value> {
-        writeln!(self.input, "{message}").context("Optuna stopped")?;
+        writeln!(self.input, "{message}").context("Rustuna stopped")?;
         self.input.flush()?;
         let mut line = String::new();
         self.output.read_line(&mut line)?;
-        serde_json::from_str(&line).context("Optuna sent no valid answer")
+        serde_json::from_str(&line).context("Rustuna sent no valid answer")
     }
 }
 
-impl Drop for Optuna {
+impl Drop for Rustuna {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-fn ask_optuna(
+fn ask_rustuna(
     bench: &mut Bench,
     base: &Choice,
     runs: usize,
@@ -327,7 +327,7 @@ fn ask_optuna(
     seed: u64,
     log: &mut String,
 ) -> Result<Found> {
-    let mut engine = Optuna::start(bench.params, seed)?;
+    let mut engine = Rustuna::start(bench.params, seed)?;
     let mut best = f64::INFINITY;
     for trial in 1..=trials {
         let answer = engine.send(json!({"op":"ask"}))?;
@@ -336,7 +336,7 @@ fn ask_optuna(
             .iter()
             .map(|p| {
                 let i = answer[&p.name].as_u64().context("missing parameter")? as usize;
-                ensure!(i < p.values.len(), "Optuna proposed an unknown value");
+                ensure!(i < p.values.len(), "Rustuna proposed an unknown value");
                 Ok(i)
             })
             .collect::<Result<Choice>>()?;
@@ -380,7 +380,12 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         !cpu || (cfg!(unix) && goal != "settled" && goal != "spawned"),
         "CPU time is unavailable for this goal"
     );
-    let engine = text(args, "engine");
+    let requested_engine = text(args, "engine");
+    let engine = if requested_engine == "optuna" {
+        "rustuna"
+    } else {
+        requested_engine
+    };
     let runs = integer(args, "runs");
     let confirm = integer(args, "confirm");
     let noise = required_number(args, "noise-pct", 100.)?;
@@ -408,7 +413,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     );
     let (found, insight) = match engine {
         "halving" => halve(&mut bench, &base, runs, &mut message)?,
-        "optuna" => ask_optuna(
+        "rustuna" => ask_rustuna(
             &mut bench,
             &base,
             runs,
@@ -445,7 +450,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         writeln!(
             message,
             "\n{}",
-            if engine == "optuna" {
+            if engine == "rustuna" {
                 "importance of each option"
             } else {
                 "median change by value, first rung"
@@ -501,7 +506,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         "executions":bench.executions,"noise_pct":noise,
         "load":host.map(|(l, cpus)| json!({"one_minute":l,"cpus":cpus})),
         "effects":insight.as_ref().filter(|_| engine == "halving"),
-        "importance":insight.as_ref().filter(|_| engine == "optuna"),
+        "importance":insight.as_ref().filter(|_| engine == "rustuna"),
         "winner":winner.as_ref().map(|c| label(&params, c)),
         "winner_command":winner.as_ref().filter(|_| accepted).map(|c| bench.argv(c)),
         "confirmation":proof.map(|(old, new, change, decision)| json!({"rounds":confirm,

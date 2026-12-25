@@ -80,7 +80,7 @@ Der zweite Befehl startet den Agenten dreimal wirklich und verbraucht Kontingent
 superfine search --check --param 'j=1,2,4' 'rg --sort path -j {j} fn src'
 ```
 
-`superfine init` richtet Optuna und GEPA in eigenen Umgebungen ein, `superfine init all` zusätzlich DSPy, Opik und Rustuna. Mit `superfine with opik python optimize.py` läuft dein Skript darin, die Telemetrie ist abgeschaltet. [Einzelheiten](methods.md#phases-of-a-process)
+`superfine init` richtet Rustuna und GEPA in eigenen Umgebungen ein, `superfine init all` zusätzlich DSPy und Opik. Der Name `optuna` bleibt als Kompatibilitätsalias erhalten und nutzt ebenfalls Rustuna; `import optuna` wird für zentrale Study/Trial-APIs auf Rustuna umgeleitet. Mit `superfine with opik python optimize.py` läuft dein Skript darin, die Telemetrie ist abgeschaltet. [Einzelheiten](methods.md#phases-of-a-process)
 
 ## Mehrere Eingaben bündeln
 

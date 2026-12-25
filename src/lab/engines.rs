@@ -10,36 +10,33 @@ use std::process::Command;
 
 struct Engine {
     name: &'static str,
+    aliases: &'static [&'static str],
     about: &'static str,
     packages: &'static [&'static str],
     module: &'static str,
     default: bool,
 }
 
-const ENGINES: [Engine; 5] = [
+const ENGINES: [Engine; 4] = [
     Engine {
-        name: "optuna",
-        about: "finds settings that work together; used by 'search --engine optuna'",
-        packages: &["optuna==5.1.0"],
-        module: "optuna",
+        name: "rustuna",
+        aliases: &["optuna"],
+        about: "finds settings that work together; used by 'search --engine rustuna' and the optuna alias",
+        packages: &["rustuna==0.3.1"],
+        module: "rustuna",
         default: true,
     },
     Engine {
         name: "gepa",
+        aliases: &[],
         about: "rewrites prompts from failure texts; calls a model",
         packages: &["gepa==0.1.4"],
         module: "gepa",
         default: true,
     },
     Engine {
-        name: "rustuna",
-        about: "Optuna-compatible sampler in Rust; experimental",
-        packages: &["rustuna==0.3.1"],
-        module: "rustuna",
-        default: false,
-    },
-    Engine {
         name: "dspy",
+        aliases: &[],
         about: "optimizes prompts, examples and weights of DSPy programs; calls a model",
         packages: &["dspy==3.5.1"],
         module: "dspy",
@@ -47,6 +44,7 @@ const ENGINES: [Engine; 5] = [
     },
     Engine {
         name: "opik",
+        aliases: &[],
         about: "HRPO, MetaPrompt, evolutionary and more; calls a model, needs an Opik server",
         packages: &["opik-optimizer==3.2.0"],
         module: "opik_optimizer",
@@ -58,6 +56,16 @@ const ENGINES: [Engine; 5] = [
 const NOT_NEWER_THAN: &str = "2026-12-20T00:00:00Z";
 const PYTHON: &str = "3.13";
 const RECEIPT: &str = "superfine.json";
+const OPTUNA_SHIM: &str = include_str!("optuna_shim.py");
+
+fn optuna_shim_hash() -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in OPTUNA_SHIM.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
 
 const QUIET: [(&str, &str); 5] = [
     ("OPIK_ANALYTICS_ENABLE", "false"),
@@ -87,10 +95,16 @@ fn home() -> Result<PathBuf> {
 }
 
 fn find(name: &str) -> Result<&'static Engine> {
-    ENGINES.iter().find(|e| e.name == name).with_context(|| {
-        let known: Vec<_> = ENGINES.iter().map(|e| e.name).collect();
-        format!("unknown engine '{name}'; known: {}", known.join(", "))
-    })
+    ENGINES
+        .iter()
+        .find(|e| e.name == name || e.aliases.contains(&name))
+        .with_context(|| {
+            let known: Vec<_> = ENGINES
+                .iter()
+                .flat_map(|e| std::iter::once(e.name).chain(e.aliases.iter().copied()))
+                .collect();
+            format!("unknown engine '{name}'; known: {}", known.join(", "))
+        })
 }
 
 fn bin(dir: &Path) -> PathBuf {
@@ -106,7 +120,12 @@ fn python(dir: &Path) -> PathBuf {
 }
 
 fn receipt(e: &Engine) -> Value {
-    json!({"packages":e.packages,"not_newer_than":NOT_NEWER_THAN,"python":PYTHON})
+    let mut receipt =
+        json!({"packages":e.packages,"not_newer_than":NOT_NEWER_THAN,"python":PYTHON});
+    if e.name == "rustuna" {
+        receipt["optuna_shim"] = json!(optuna_shim_hash());
+    }
+    receipt
 }
 
 fn state(e: &Engine, root: &Path) -> &'static str {
@@ -128,9 +147,10 @@ pub(super) fn ready_python(name: &str) -> Result<PathBuf> {
     let state = state(e, &root);
     ensure!(
         state == "ready",
-        "engine '{name}' is {state}; run: superfine init {name}"
+        "engine '{name}' is {state}; run: superfine init {}",
+        e.name
     );
-    Ok(python(&root.join(name)))
+    Ok(python(&root.join(e.name)))
 }
 
 fn on_path(tool: &str) -> bool {
@@ -160,6 +180,37 @@ fn steps(e: &Engine, dir: &Path) -> Vec<Vec<OsString>> {
     let mut import: Vec<OsString> = vec![python(dir).into()];
     import.extend(words(&["-c", &format!("import {}", e.module)]));
     vec![venv, install, import]
+}
+
+fn write_optuna_shim(dir: &Path) -> Result<()> {
+    let output = quiet(&mut Command::new(python(dir)))
+        .args([
+            "-I",
+            "-c",
+            "import sysconfig; print(sysconfig.get_paths()['purelib'])",
+        ])
+        .output()
+        .context("could not inspect the Rustuna environment")?;
+    ensure!(
+        output.status.success(),
+        "could not inspect the Rustuna environment ({})",
+        output.status
+    );
+    let purelib = String::from_utf8(output.stdout).context("Python reported invalid UTF-8")?;
+    let package = PathBuf::from(purelib.trim()).join("optuna");
+    std::fs::create_dir_all(&package)
+        .with_context(|| format!("could not create {}", package.display()))?;
+    let init_file = package.join("__init__.py");
+    if let Ok(existing) = std::fs::read_to_string(&init_file) {
+        ensure!(
+            existing == OPTUNA_SHIM || existing.contains("Optuna-compatible facade backed by Rustuna"),
+            "{} belongs to another Optuna installation; remove the rustuna engine directory and run init again",
+            init_file.display()
+        );
+    }
+    std::fs::write(&init_file, OPTUNA_SHIM)
+        .context("could not write the Optuna compatibility shim")?;
+    Ok(())
 }
 
 fn quiet(cmd: &mut Command) -> &mut Command {
@@ -222,6 +273,9 @@ pub(super) fn init(args: &ArgMatches) -> Result<()> {
                     .status()
                     .with_context(|| format!("could not run {}", step[0].to_string_lossy()))?;
                 ensure!(status.success(), "{}: setup failed ({status})", e.name);
+            }
+            if e.name == "rustuna" {
+                write_optuna_shim(&dir)?;
             }
             std::fs::write(dir.join(RECEIPT), receipt(e).to_string())?;
         }

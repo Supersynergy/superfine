@@ -918,17 +918,20 @@ fn engines_are_listed_and_never_installed_implicitly() {
         &[
             "search", "--engine", "optuna", "--param", "x=1,2", "echo {x}",
         ],
+        &[
+            "search", "--engine", "rustuna", "--param", "x=1,2", "echo {x}",
+        ],
     ] {
         sf().env("SUPERFINE_ENGINES", &engines)
             .args(args)
             .assert()
             .failure()
-            .stderr(contains("superfine init optuna"));
+            .stderr(contains("superfine init rustuna"));
     }
     // A receipt from another version, or an interrupted install, is not "ready".
     fs::create_dir_all(engines.join("gepa")).unwrap();
-    fs::create_dir_all(engines.join("optuna")).unwrap();
-    fs::write(engines.join("optuna/superfine.json"), "{}").unwrap();
+    fs::create_dir_all(engines.join("rustuna")).unwrap();
+    fs::write(engines.join("rustuna/superfine.json"), "{}").unwrap();
     let mut again = sf();
     let data = report(
         again
@@ -940,7 +943,94 @@ fn engines_are_listed_and_never_installed_implicitly() {
         list.iter().find(|e| e["name"] == name).unwrap()["state"].clone()
     };
     assert_eq!(state("gepa"), "incomplete");
-    assert_eq!(state("optuna"), "outdated");
+    assert_eq!(state("rustuna"), "outdated");
+}
+
+#[cfg(unix)]
+fn optuna_shim_hash() -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in include_bytes!("../src/lab/optuna_shim.py") {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+#[cfg(unix)]
+#[test]
+fn rustuna_backend_is_used_directly_and_for_the_optuna_alias() {
+    let d = tempdir().unwrap();
+    let engines = d.path().join("engines");
+    let bin = engines.join("rustuna/bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(
+        engines.join("rustuna/superfine.json"),
+        format!(
+            r#"{{"packages":["rustuna==0.3.1"],"not_newer_than":"2026-12-20T00:00:00Z","python":"3.13","optuna_shim":"{}"}}"#,
+            optuna_shim_hash()
+        ),
+    )
+    .unwrap();
+    let worker = bin.join("python");
+    fs::write(
+        &worker,
+        r#"#!/bin/sh
+if [ "${1:-}" != "-I" ]; then
+  printf 'python=%s\n' "$0"
+  exit 0
+fi
+while IFS= read -r line; do
+  case "$line" in
+    *\"op\":\"ask\"*) printf '{"x":1}\n';;
+    *\"op\":\"tell\"*) printf '{}\n';;
+    *\"op\":\"importance\"*) printf '{"x":1.0}\n';;
+  esac
+done
+"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&worker, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    for selected in ["rustuna", "optuna"] {
+        let data = report(sf().env("SUPERFINE_ENGINES", &engines).args([
+            "search",
+            "--engine",
+            selected,
+            "-r",
+            "1",
+            "--trials",
+            "2",
+            "--confirm",
+            "6",
+            "--json",
+            "--check",
+            "--param",
+            "x=0.2,0.01",
+            "sh -c 'sleep {x}; echo ok'",
+        ]));
+        assert_eq!(data["engine"], "rustuna");
+        assert_eq!(data["winner"]["x"], "0.01");
+        assert_eq!(data["importance"]["x"], 1.0);
+        assert_eq!(data["accepted"], true);
+    }
+
+    let out = sf()
+        .env("SUPERFINE_ENGINES", &engines)
+        .args(["with", "optuna", "python", "-c", "pass"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains(
+        engines
+            .join("rustuna/bin/python")
+            .to_string_lossy()
+            .as_ref()
+    ));
 }
 
 #[cfg(unix)]
@@ -1150,6 +1240,11 @@ echo "{\"configs\":[{\"name\":\"try-$t\",\"argv\":[\"sh\",\"{plan}/agent.sh\",\"
         let seen = fs::read_to_string(lab.0.path().join("seen-1.json")).unwrap();
         let seen: Value = serde_json::from_str(&seen).unwrap();
         assert_eq!(seen["champion"]["name"], "try-300");
+        assert_eq!(seen["archive"].as_array().unwrap().len(), 1);
+        assert_eq!(data["yield"]["accepted_changes"], 2);
+        assert!(data["yield"]["tokens_per_accepted"].as_f64().unwrap() > 0.0);
+        assert_eq!(data["generations_run"], 2);
+        assert_eq!(data["stopped"], "generations");
         let training = seen["training"].as_array().unwrap();
         assert!(!training.is_empty());
         assert!(training.iter().all(|r| {
@@ -1166,6 +1261,34 @@ echo "{\"configs\":[{\"name\":\"try-$t\",\"argv\":[\"sh\",\"{plan}/agent.sh\",\"
             .assert()
             .failure()
             .stdout(contains("try-200 stays"));
+    }
+
+    #[test]
+    fn plateau_patience_stops_generations_and_reports_yield() {
+        let lab = Lab::new();
+        // Every proposal is slower than the baseline, so no generation gains.
+        let script = r#"n=$(ls | grep -c seen- || true)
+echo "{\"configs\":[{\"name\":\"slow-$n\",\"argv\":[\"sh\",\"{plan}/agent.sh\",\"try\",\"900\",\"99\",\"{prompt}\"]}]}""#;
+        fs::write(lab.0.path().join("propose.sh"), script).unwrap();
+        lab.plan(
+            &[Lab::setup("now", 500, 99)],
+            json!({"propose":["sh","propose.sh","{request}"]}),
+        );
+        let out = lab
+            .run(&["--json", "-g", "5", "--patience", "2"])
+            .assert()
+            .failure()
+            .get_output()
+            .stdout
+            .clone();
+        let value: Value = serde_json::from_slice(&out).unwrap();
+        let data = &value["data"];
+        assert_eq!(data["generations_run"], 2);
+        assert_eq!(data["stopped"], "plateau");
+        assert_eq!(data["archive"].as_array().unwrap().len(), 2);
+        assert_eq!(data["yield"]["accepted_changes"], 0);
+        assert!(data["yield"]["tokens_per_accepted"].is_null());
+        assert!(data["yield"]["tokens_spent"].as_u64().unwrap() > 0);
     }
 }
 

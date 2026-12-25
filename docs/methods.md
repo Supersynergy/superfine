@@ -100,7 +100,7 @@ superfine search --goal ready --mark ready=listening --until ready --param 'opt=
 
 The first value of each `--param` is the baseline. An empty value drops the argument. Every measurement is paired with a baseline run of the same round.
 
-- `--engine halving` (default) measures all combinations, up to 256, drops the slower half and doubles the rounds. The last survivor wins; a dropped candidate never returns. `--engine optuna` proposes `--trials` candidates and suits larger spaces. It can miss the best combination.
+- `--engine halving` (default) measures all combinations, up to 256, drops the slower half and doubles the rounds. The last survivor wins; a dropped candidate never returns. `--engine rustuna` proposes `--trials` candidates and suits larger spaces. It can miss the best combination. `--engine optuna` is kept as a compatibility alias and uses the same Rustuna backend.
 - `--check` rejects candidates whose stdout differs from the baseline. A candidate that fails is rejected too.
 - The winner runs `--confirm` fresh rounds against the baseline. Only `faster` counts. Otherwise the exit status is nonzero and the baseline stays.
 - `--metric cpu` minimizes CPU time, which is steadier than wall time on a busy host.
@@ -114,7 +114,7 @@ superfine init
 superfine with gepa python optimize.py
 ```
 
-`init` (alias `initialize`) needs [uv](https://docs.astral.sh/uv/) and downloads packages only when you call it. Each engine gets its own environment with a pinned version; all other packages are limited to versions published before a fixed date. Without names it installs Optuna and GEPA. Opik needs about 600 MB. `SUPERFINE_ENGINES` changes the directory; delete an engine's folder to remove it.
+`init` (alias `initialize`) needs [uv](https://docs.astral.sh/uv/) and downloads packages only when you call it. Each engine gets its own environment with a pinned version; all other packages are limited to versions published before a fixed date. Without names it installs Rustuna and GEPA. `optuna` is accepted as a compatibility alias for Rustuna in `init`, `with` and `search`; the Rustuna environment also provides a small `import optuna` facade for core study/trial APIs. Rustuna is experimental, so Optuna-only features such as visualization are absent and engine-specific failures are reported instead of being hidden. Opik needs about 600 MB. `SUPERFINE_ENGINES` changes the directory; delete an engine's folder to remove it.
 
 `with` runs a command in that environment and switches off the telemetry of Opik and Hugging Face. It does not keep data local: GEPA, DSPy and Opik send prompts to the model provider you configure.
 

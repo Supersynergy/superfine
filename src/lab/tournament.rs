@@ -556,7 +556,13 @@ fn save_champion(path: &str, champion: &Champion) -> Result<()> {
     std::fs::rename(&temp, &target).with_context(|| format!("cannot replace {path}"))
 }
 
-fn proposal_input(arena: &Arena, champion: &Config, m: &Match, generation: u64) -> Value {
+fn proposal_input(
+    arena: &Arena,
+    champion: &Config,
+    m: &Match,
+    generation: u64,
+    archive: &[Value],
+) -> Value {
     let results: Vec<Value> = m
         .train
         .iter()
@@ -571,7 +577,7 @@ fn proposal_input(arena: &Arena, champion: &Config, m: &Match, generation: u64) 
                 "check":arena.ledger.checks.get(&key)})
         })
         .collect();
-    json!({"generation":generation,"champion":champion,"training":results})
+    json!({"generation":generation,"champion":champion,"training":results,"archive":archive})
 }
 
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
@@ -584,7 +590,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         "--generations needs a propose command in the plan"
     );
     let learn = args.get_one::<String>("learn");
-    let mut champion = learn.map(|p| load_champion(p)).transpose()?.flatten();
+    let patience = integer(args, "patience");
+    let champion = learn.map(|p| load_champion(p)).transpose()?.flatten();
+    let mut archive: Vec<Value> = champion
+        .as_ref()
+        .map_or_else(Vec::new, |c| c.history.clone());
     if let Some(c) = &champion {
         match plan.configs.iter().find(|p| p.name == c.champion.name) {
             Some(same) => ensure!(
@@ -711,12 +721,16 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let mut message = String::new();
     let mut reports = Vec::new();
     let mut changed = false;
+    let mut since_gain = 0usize;
+    let mut stopped = "generations";
     for generation in 1..=generations {
         if generation > 1 || field.is_empty() {
             let command = plan.propose.as_ref().context("missing propose command")?;
             let input = match reports.last() {
-                Some((_, m)) => proposal_input(&arena, &baseline, m, generation),
-                None => json!({"generation":generation,"champion":baseline,"training":[]}),
+                Some((_, m)) => proposal_input(&arena, &baseline, m, generation, &archive),
+                None => {
+                    json!({"generation":generation,"champion":baseline,"training":[],"archive":archive})
+                }
             };
             field = arena::propose(command, &home, &input, arena.limits.timeout)?;
             ensure!(!field.is_empty(), "propose returned no setup");
@@ -752,26 +766,33 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         message.push_str(&result.log);
         message.push('\n');
         let winner = result.winner.clone();
+        let r = &result.report;
+        archive.push(
+            json!({"at":humantime::format_rfc3339_seconds(std::time::SystemTime::now()).to_string(),
+            "generation":generation,"baseline":r["baseline"],"finalist":r["finalist"],
+            "accepted":r["accepted"],"objective":objective.as_str(),
+            "changes":r["comparison"]["changes"]}),
+        );
         if let Some(path) = learn {
-            let mut history = champion.take().map_or_else(Vec::new, |c| c.history);
-            let r = &result.report;
-            history.push(json!({"at":humantime::format_rfc3339_seconds(std::time::SystemTime::now()).to_string(),
-                "baseline":r["baseline"],"finalist":r["finalist"],"accepted":r["accepted"],
-                "objective":objective.as_str(),"changes":r["comparison"]["changes"]}));
             let new = winner.clone().unwrap_or_else(|| baseline.clone());
             let next = Champion {
                 schema: "superfine/champion/1".into(),
                 prompt_hash: arena::config_hash(&new, &home)?,
                 champion: new,
-                history,
+                history: archive.clone(),
             };
             save_champion(path, &next)?;
-            champion = Some(next);
         }
+        let gained = winner.is_some();
         reports.push((generation, result));
         if let Some(w) = winner {
             baseline = w;
             changed = true;
+        }
+        since_gain = if gained { 0 } else { since_gain + 1 };
+        if patience > 0 && since_gain >= patience && generation < generations {
+            stopped = "plateau";
+            break;
         }
     }
     let l = &arena.ledger;
@@ -787,12 +808,23 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     }
     writeln!(message, "\nrows: {}  (also valid for agent-tune)", l.path)?;
     let generations: Vec<Value> = reports.into_iter().map(|(_, m)| m.report).collect();
+    let accepted_changes = generations
+        .iter()
+        .filter(|g| g["accepted"].as_bool() == Some(true))
+        .count();
+    let tokens_spent: u64 = l.rows.values().filter_map(|r| r.total_tokens).sum();
+    let tokens_unknown = l.rows.values().filter(|r| r.total_tokens.is_none()).count();
+    let tokens_per_accepted =
+        (accepted_changes > 0).then_some(tokens_spent as f64 / accepted_changes as f64);
     emit(
         args,
         "tournament",
         json!({"objective":objective.as_str(),"champion":baseline.name,"accepted":changed,
-            "generations":generations,"alpha":rules.alpha,"noise_pct":rules.noise_pct,
+            "generations":generations,"generations_run":generations.len(),"stopped":stopped,
+            "archive":archive,"alpha":rules.alpha,"noise_pct":rules.noise_pct,
             "runs":{"executed":l.executed,"reused":l.reused,"full_grid":full},
+            "yield":{"tokens_spent":tokens_spent,"tokens_unknown":tokens_unknown,
+                "accepted_changes":accepted_changes,"tokens_per_accepted":tokens_per_accepted},
             "spent_usd":(!l.unpriced).then_some(l.spent)}),
         &message,
     )?;

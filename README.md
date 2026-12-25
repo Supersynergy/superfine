@@ -100,7 +100,7 @@ superfine phases -r 3 --agent claude "claude -p 'Read note.txt' --allowedTools R
 superfine search --check --param 'j=1,2,4' 'rg --sort path -j {j} fn src'
 ```
 
-The second command runs a real agent three times and uses your quota. For large option spaces, `superfine init` installs Optuna in its own environment; GEPA, DSPy, Opik and Rustuna are available the same way. [Details →](docs/methods.md#optional-engines)
+The second command runs a real agent three times and uses your quota. For large option spaces, `superfine init` installs Rustuna in its own environment; GEPA, DSPy and Opik are available the same way. The `optuna` name remains a compatibility alias backed by Rustuna, including a small `import optuna` facade for core study/trial APIs. [Details →](docs/methods.md#optional-engines)
 
 ## Speed with a quality floor
 

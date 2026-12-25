@@ -364,6 +364,13 @@ fn lab_commands() -> Vec<Command> {
                 20,
                 "Rounds of propose and compete; they share one error budget",
             ).short('g'))
+            .arg(num(
+                "patience",
+                "0",
+                0,
+                1000,
+                "Stop generations after N without a new champion (0 = off)",
+            ))
             .arg(
                 Arg::new("max-runs")
                     .long("max-runs")
@@ -462,9 +469,9 @@ fn lab_commands() -> Vec<Command> {
                 .arg(
                     opt(
                         "engine",
-                        "halving tests every combination; optuna samples large spaces (see init)",
+                        "halving tests every combination; rustuna samples large spaces; optuna is a compatibility alias",
                     )
-                    .value_parser(["halving", "optuna"])
+                    .value_parser(["halving", "optuna", "rustuna"])
                     .default_value("halving"),
                 )
                 .arg(opt("goal", "Phase to reach sooner").default_value("exit"))
@@ -474,8 +481,8 @@ fn lab_commands() -> Vec<Command> {
                         .default_value("wall"),
                 )
                 .arg(runs("3").help("Paired rounds per candidate; halving doubles them per rung"))
-                .arg(num("trials", "30", 1, 10000, "Candidates proposed by optuna"))
-                .arg(num("seed", "0", 0, u32::MAX as u64, "Random seed for optuna"))
+                .arg(num("trials", "30", 1, 10000, "Candidates proposed by rustuna"))
+                .arg(num("seed", "0", 0, u32::MAX as u64, "Random seed for rustuna"))
                 .arg(num("confirm", "20", 6, 1000, "Fresh rounds for the winner"))
                 .arg(flag(
                     "check",
@@ -491,8 +498,8 @@ fn lab_commands() -> Vec<Command> {
         .arg(
             Arg::new("engines")
                 .num_args(0..)
-                .value_parser(["all", "optuna", "gepa", "rustuna", "dspy", "opik"])
-                .help("Engines to install [default: optuna gepa]"),
+                .value_parser(["all", "rustuna", "optuna", "gepa", "dspy", "opik"])
+                .help("Engines to install [default: rustuna gepa; optuna is a rustuna alias]"),
         )
         .arg(flag("check", "Only show the current state; download nothing"))
         .arg(
@@ -505,7 +512,7 @@ fn lab_commands() -> Vec<Command> {
         )
         .arg(
             arg("engine", "Installed engine").value_parser([
-                "optuna", "gepa", "rustuna", "dspy", "opik",
+                "rustuna", "optuna", "gepa", "dspy", "opik",
             ]),
         )
         .arg(

@@ -170,6 +170,8 @@ superfine tournament docs/examples/autolearn/plan.json -o runs.jsonl \
 
 `--learn` stores the champion. The next tournament defends it, whatever baseline the plan names. All generations of one call share a 5% error budget, so more generations need more holdout tasks. Separate calls do not know of each other: once you have tested many ideas on one holdout, add fresh tasks.
 
+The proposal request also carries `archive`, the summaries of earlier generations (baseline, finalist, accepted, changes), so a proposer can build on more than the last champion. `--patience N` stops generations after N without a new champion and reports `stopped: "plateau"`. The report adds `generations_run`, `archive` and a yield ledger: `tokens_spent`, `accepted_changes` and `tokens_per_accepted` (tokens per accepted, holdout-backed improvement). For an archive with softmax parent selection, a slower strategy timescale and a rotating holdout, use the Loop-RSI loop in the autolearn skill with the tournament as evaluator.
+
 ## Results of other harnesses
 
 ```sh

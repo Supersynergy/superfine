@@ -1,12 +1,21 @@
 //! Opt-in measurement and decision tools. Classic command arguments remain separate.
+mod agent_compare;
 mod agent_tune;
+mod arena;
 mod batch;
+mod engines;
+mod import;
 mod mcp;
+mod phases;
 mod probes;
 mod quality;
 mod race;
+mod search;
 mod stats;
 mod sweep;
+mod tournament;
+mod usage;
+mod watch;
 
 use anyhow::{bail, ensure, Context, Result};
 use clap::ArgMatches;
@@ -61,6 +70,20 @@ fn direct(argv: &[String]) -> Command {
 
 fn read_file(path: &str) -> Result<String> {
     read_bounded(path, LIMIT)
+}
+
+/// A file, or stdin for `-`.
+fn read_input(path: &str) -> Result<String> {
+    if path != "-" {
+        return read_file(path);
+    }
+    let mut buf = String::new();
+    io::stdin()
+        .lock()
+        .take(LIMIT + 1)
+        .read_to_string(&mut buf)?;
+    ensure!(buf.len() as u64 <= LIMIT, "input exceeds {LIMIT} bytes");
+    Ok(buf)
 }
 
 fn read_report(path: &str) -> Result<String> {
@@ -124,7 +147,7 @@ fn emit(args: &ArgMatches, kind: &str, data: Value, summary: &str) -> Result<()>
 }
 
 pub(super) fn dispatch(kind: &str, args: &ArgMatches) -> Result<()> {
-    if !matches!(kind, "sweep" | "mcp" | "batch") {
+    if !matches!(kind, "sweep" | "mcp" | "batch" | "init" | "with" | "import") {
         if let Some(path) = args.get_one::<String>("save") {
             ensure!(
                 !std::path::Path::new(path).try_exists()?,
@@ -139,7 +162,13 @@ pub(super) fn dispatch(kind: &str, args: &ArgMatches) -> Result<()> {
         "sweep" => sweep::run(args),
         "http" => probes::http(args),
         "session" => probes::session(args),
+        "phases" => phases::run(args),
+        "search" => search::run(args),
+        "init" => engines::init(args),
+        "with" => engines::with(args),
         "agent-tune" => agent_tune::run(args),
+        "tournament" => tournament::run(args),
+        "import" => import::run(args),
         "score" | "tune" => quality::run(args, kind),
         "mcp" => mcp::serve(text(args, "file")),
         _ => bail!("unknown analysis command"),

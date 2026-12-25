@@ -56,6 +56,84 @@ fn lab_commands() -> Vec<Command> {
             "Timeout per request in milliseconds",
         )
     }
+    fn many(name: &'static str, help: &'static str) -> Arg {
+        Arg::new(name)
+            .long(name)
+            .action(ArgAction::Append)
+            .value_parser(NonEmptyStringValueParser::new())
+            .help(help)
+    }
+    fn probe(c: Command) -> Command {
+        c.arg(many(
+            "mark",
+            "NAME=TEXT: time when TEXT first appears on stdout or stderr (repeatable)",
+        ))
+        .arg(many(
+            "mark-file",
+            "NAME=PATH: time when PATH is created or changed (repeatable)",
+        ))
+        .arg(
+            opt("agent", "Add marks for an agent's JSON event stream")
+                .value_parser(["claude", "codex"]),
+        )
+        .arg(opt(
+            "until",
+            "Stop the command and its process group once this mark or first_output is reached",
+        ))
+        .arg(flag(
+            "tty",
+            "Run in a pseudo terminal, as interactive programs expect; adds first_text",
+        ))
+        .arg(
+            Arg::new("idle-ms")
+                .long("idle-ms")
+                .value_parser(clap::value_parser!(u64).range(1..=60000))
+                .conflicts_with("until")
+                .help("Stop after this many milliseconds without output; adds settled"),
+        )
+        .arg(num(
+            "timeout-ms",
+            "60000",
+            1,
+            3600000,
+            "Limit for one execution in milliseconds",
+        ))
+        .arg(opt("dir", "Working directory of the command").value_hint(ValueHint::DirPath))
+        .arg(opt(
+            "prepare",
+            "Quoted command to run before every execution, not timed",
+        ))
+        .arg(opt("noise-pct", "Minimum meaningful relative change in percent").default_value("1"))
+    }
+    fn rules(c: Command) -> Command {
+        c.arg(
+            opt("objective", "What to improve")
+                .value_parser(["balanced", "cost", "tokens", "latency", "quality"])
+                .default_value("balanced"),
+        )
+        .arg(opt("min-score", "Minimum mean score in 0..=1"))
+        .arg(opt("max-p50-ms", "Median latency ceiling in milliseconds"))
+        .arg(opt("max-p95-ms", "p95 latency ceiling in milliseconds"))
+        .arg(opt(
+            "max-tokens",
+            "Token ceiling per config, summed over a split",
+        ))
+        .arg(opt(
+            "max-cost-usd",
+            "Cost ceiling in USD per config, summed over a split",
+        ))
+        .arg(opt(
+            "max-tool-calls",
+            "Tool-call ceiling per config, summed over a split",
+        ))
+        .arg(
+            opt(
+                "noise-pct",
+                "Ignore changes against the baseline inside this percent",
+            )
+            .default_value("1"),
+        )
+    }
     fn runs(n: &'static str) -> Arg {
         num("runs", n, 1, 1000, "Exact repetitions").short('r')
     }
@@ -241,23 +319,80 @@ fn lab_commands() -> Vec<Command> {
                 "JSONL observations with query, judgments and ranked results",
             )),
         ),
-        report(
+        report(rules(
             cmd(
                 "agent-tune",
                 "Select a Pareto-optimal agent configuration across pass rate, tokens, cost and latency",
             )
             .arg(arg(
                 "file",
-                "JSONL observations with config, task_id, split, accepted, ms, total_tokens and cost_usd",
+                "JSONL rows with config, task_id, split, accepted and ms, or - for stdin; optional: total_tokens, cost_usd, score, run, model, prompt_hash",
             ))
             .arg(opt("min-pass-rate", "Minimum pass rate in 0..=1").default_value("1.0"))
-            .arg(opt("max-p50-ms", "Median latency ceiling in milliseconds"))
-            .arg(opt("max-p95-ms", "p95 latency ceiling in milliseconds"))
-            .arg(opt("max-tokens", "Token ceiling per config, summed over a split"))
-            .arg(opt("max-cost-usd", "Cost ceiling in USD per config, summed over a split"))
-            .arg(opt("max-tool-calls", "Tool-call ceiling per config, summed over a split"))
-            .arg(opt("objective", "Selection objective: balanced|cost|tokens|latency").default_value("balanced")),
-        ),
+            .arg(opt("baseline", "Current config; accept the pick only if it beats this one on the holdout"))
+            .arg(
+                opt("tuning-cost-usd", "What finding the pick cost; reports after how many tasks it pays off")
+                    .requires("baseline"),
+            ),
+        )),
+        report(rules(
+            cmd(
+                "tournament",
+                "Run agent setups against each other on your tasks; knock out weak ones, confirm the winner",
+            )
+            .arg(arg(
+                "plan",
+                "JSON plan with baseline, configs, tasks and checks (runs its commands; only for trusted files)",
+            ).value_hint(ValueHint::FilePath))
+            .arg(
+                opt("out", "Append finished runs to this JSONL file; an existing one is continued")
+                    .short('o')
+                    .required_unless_present("dry-run")
+                    .value_hint(ValueHint::FilePath),
+            )
+            .arg(flag("dry-run", "Show rounds and the maximum number of runs, start nothing").short('n'))
+            .arg(num("runs", "1", 1, 100, "Runs per setup and task").short('r'))
+            .arg(num("jobs", "1", 1, 16, "Runs at the same time; more than 1 inflates latency").short('j'))
+            .arg(
+                opt("learn", "Remember the champion in this file and defend it next time")
+                    .value_hint(ValueHint::FilePath),
+            )
+            .arg(num(
+                "generations",
+                "1",
+                1,
+                20,
+                "Rounds of propose and compete; they share one error budget",
+            ).short('g'))
+            .arg(
+                Arg::new("max-runs")
+                    .long("max-runs")
+                    .value_parser(clap::value_parser!(u64).range(1..=1000000))
+                    .help("Stop before starting more runs than this"),
+            )
+            .arg(opt("budget-usd", "Stop starting runs once reported costs reach this"))
+            .arg(opt(
+                "min-pass-rate",
+                "Minimum training pass rate in 0..=1 [default: that of the baseline]",
+            ))
+            .arg(num("holdout-pct", "60", 1, 99, "Share of tasks kept for the final if the plan sets no split"))
+            .arg(num(
+                "timeout-ms",
+                "900000",
+                1,
+                86400000,
+                "Limit for one agent run and for one check",
+            )),
+        )),
+        cmd(
+            "import",
+            "Turn results of promptfoo, Inspect or SynergyCoder into rows for agent-tune",
+        )
+        .arg(arg("files", "Result files; the format is detected").num_args(1..=64).value_hint(ValueHint::FilePath))
+        .arg(flag("list", "Only list configs with their tasks and runs").short('l').conflicts_with("shared"))
+        .arg(many("only", "Keep only this config (repeatable)"))
+        .arg(flag("shared", "Keep only tasks that every remaining config has run"))
+        .arg(num("holdout-pct", "60", 1, 99, "Share of tasks marked as holdout")),
         report(
             cmd(
                 "tune",
@@ -291,6 +426,96 @@ fn lab_commands() -> Vec<Command> {
                 "fail-on-regression",
                 "Exit nonzero on supported regressions or inconclusive evidence",
             )),
+        ),
+        report(
+            probe(
+                cmd(
+                    "phases",
+                    "Time spawn, first output, named marks and exit; show where a process computes or waits",
+                )
+                .arg(
+                    arg("commands", "One or more quoted commands. No shell expansion.")
+                        .num_args(1..=16),
+                )
+                .arg(runs("10"))
+                .arg(num("warmup", "0", 0, 1000, "Excluded rounds per command").short('w'))
+                .arg(flag(
+                    "tree",
+                    "Also list helper processes and replaced executables (sampled every millisecond)",
+                )),
+            ),
+        ),
+        report(
+            probe(
+                cmd(
+                    "search",
+                    "Find faster options for a command; confirm the winner in fresh rounds",
+                )
+                .arg(arg("template", "Quoted command with {NAME} slots"))
+                .arg(
+                    many(
+                        "param",
+                        "NAME=V1,V2: values to try, baseline first; an empty value drops the argument (repeatable)",
+                    )
+                    .required(true),
+                )
+                .arg(
+                    opt(
+                        "engine",
+                        "halving tests every combination; optuna samples large spaces (see init)",
+                    )
+                    .value_parser(["halving", "optuna"])
+                    .default_value("halving"),
+                )
+                .arg(opt("goal", "Phase to reach sooner").default_value("exit"))
+                .arg(
+                    opt("metric", "Time to minimize; cpu is steadier on a busy host")
+                        .value_parser(["wall", "cpu"])
+                        .default_value("wall"),
+                )
+                .arg(runs("3").help("Paired rounds per candidate; halving doubles them per rung"))
+                .arg(num("trials", "30", 1, 10000, "Candidates proposed by optuna"))
+                .arg(num("seed", "0", 0, u32::MAX as u64, "Random seed for optuna"))
+                .arg(num("confirm", "20", 6, 1000, "Fresh rounds for the winner"))
+                .arg(flag(
+                    "check",
+                    "Reject candidates whose stdout differs from the baseline (8 MiB max)",
+                )),
+            ),
+        ),
+        cmd(
+            "init",
+            "Install optional optimizers into their own environments; list what is available",
+        )
+        .visible_alias("initialize")
+        .arg(
+            Arg::new("engines")
+                .num_args(0..)
+                .value_parser(["all", "optuna", "gepa", "rustuna", "dspy", "opik"])
+                .help("Engines to install [default: optuna gepa]"),
+        )
+        .arg(flag("check", "Only show the current state; download nothing"))
+        .arg(
+            flag("dry-run", "Print the commands without running them").conflicts_with("check"),
+        )
+        .arg(flag("json", "Write the state as JSON")),
+        cmd(
+            "with",
+            "Run a command inside an installed engine's environment with telemetry switched off",
+        )
+        .arg(
+            arg("engine", "Installed engine").value_parser([
+                "optuna", "gepa", "rustuna", "dspy", "opik",
+            ]),
+        )
+        .arg(
+            Arg::new("command")
+                .required(true)
+                .num_args(1..)
+                .trailing_var_arg(true)
+                .allow_hyphen_values(true)
+                .value_parser(clap::value_parser!(std::ffi::OsString))
+                .help("Command and its arguments, for example: python optimize.py"),
         ),
         cmd(
             "mcp",

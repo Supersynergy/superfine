@@ -25,7 +25,7 @@ use crate::benchmark::measurement::Measurement;
 use wall_clock_timer::WallClockTimer;
 
 use std::io::Read;
-use std::process::{ChildStdout, Command};
+use std::process::{Child, ChildStdout, Command, ExitStatus};
 
 use anyhow::Result;
 
@@ -148,4 +148,24 @@ pub(crate) fn measure_with_io(
         hardware_counters,
         exit_status,
     })
+}
+
+/// Collect a child that was timed elsewhere: CPU milliseconds, peak resident bytes, status.
+pub(crate) fn reap(child: Child) -> Result<(Option<f64>, Option<u64>, ExitStatus)> {
+    #[cfg(not(windows))]
+    {
+        use crate::quantity::{byte, millisecond};
+        let (user, system, peak, status) =
+            self::unix_timer::CPUTimer::start().stop(child, &mut None)?;
+        Ok((
+            Some((user + system).get::<millisecond>()),
+            peak.map(|v| v.get::<byte>() as u64),
+            status,
+        ))
+    }
+    #[cfg(windows)]
+    {
+        let mut child = child;
+        Ok((None, None, child.wait()?))
+    }
 }

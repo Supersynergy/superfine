@@ -81,18 +81,100 @@ superfine agent-tune docs/examples/agent-runs.jsonl
 superfine agent-tune docs/examples/agent-runs.jsonl --objective cost --max-p95-ms 60000 --json
 ```
 
-One JSON object per line, one per configuration and task:
+One JSON object per line, one per finished run:
 
 ```json
 {"config":"small-checked","task_id":"fix-parser","split":"train","accepted":true,"ms":34000,"total_tokens":21000,"cost_usd":0.031,"tool_calls":9}
 ```
 
-- Required: `config`, `task_id`, `split` (`train` or `holdout`), `accepted`, `ms`, `total_tokens`, `cost_usd`. Optional: `cache_write`, `cache_read`, `output_tokens`, `tool_calls`, `requests`, `rss_bytes`. Unknown fields are an error, so a misspelled name cannot pass as a missing one.
+- Required: `config`, `task_id`, `split` (`train` or `holdout`), `accepted`, `ms`. Optional: `total_tokens`, `cost_usd`, `score`, `run`, `model`, `prompt_hash`, `task_hash`, `cache_write`, `cache_read`, `output_tokens`, `tool_calls`, `requests`, `rss_bytes`. Unknown fields are an error, so a misspelled name cannot pass as a missing one.
 - `accepted` is your verdict, for example from a test suite. Let something other than the agent decide it.
 - Within a split every configuration needs the same tasks. A task may appear in only one split.
+- Run a task as often as you like. Runs are averaged per task first, so a task measured five times weighs as much as one measured once, and totals describe one pass over the split. Number the runs with `run`; two identical rows without it count as a copied line and stop the command.
+- Leave out `cost_usd` or `total_tokens` if you do not know them, and never write 0 instead. If a rival lacks one, it is left out of the ranking. `--objective cost` then refuses to run, and `--max-cost-usd` rejects that configuration. Failed rows may lack both: a crashed agent reports nothing.
+- `score` grades a result from 0 to 1 in addition to `accepted`. Put it on every row or on none.
+- `model` and `prompt_hash` record what ran. A configuration name that covers two models or prompts is an error.
 
-A configuration is eligible if it reaches `--min-pass-rate` (default 1) and stays within `--max-p50-ms`, `--max-p95-ms`, `--max-tokens`, `--max-cost-usd` and `--max-tool-calls`. The last three are sums over a split, so a ceiling set for twenty training tasks is loose for five holdout tasks.
+A configuration is eligible if it reaches `--min-pass-rate` (default 1) and `--min-score`, and stays within `--max-p50-ms`, `--max-p95-ms`, `--max-tokens`, `--max-cost-usd` and `--max-tool-calls`. The last three are sums over a split, so a ceiling set for twenty training tasks is loose for five holdout tasks.
 
-A configuration is off the Pareto front if another eligible one is at least as good on pass rate, mean cost, mean tokens and median time, and better on one of them. The pick always comes from the front. `--objective cost`, `tokens` or `latency` takes the lowest value. The default `balanced` averages the three after scaling each to the range of the eligible configurations. That score depends on which candidates you compare, so do not carry it over to another run.
+A configuration is off the Pareto front if another eligible one is at least as good on pass rate, mean score, mean cost, mean tokens and median time, and better on one of them. The pick always comes from the front. `--objective cost`, `tokens` or `latency` takes the lowest value, `quality` the highest mean score, or pass rate without scores. The default `balanced` averages the three after scaling each to the range of the eligible configurations. That score depends on which candidates you compare, so do not carry it over to another run.
 
 As with `tune`, only the training pick can pass the holdout. Without holdout rows, or if the pick fails there, the exit status is nonzero. Two or three tasks show how the command works, not which setup is better: agents vary between runs, so use enough tasks and repeat the evaluation before you switch.
+
+### Compare with what you use today
+
+Without a baseline, `agent-tune` names a pick even if two setups differ by one percent. Name your current setup to ask whether switching is justified:
+
+```sh
+superfine agent-tune runs.jsonl --objective cost --baseline current --tuning-cost-usd 5
+```
+
+The pick is compared with the baseline task by task, on the holdout only. Cost, tokens and time get a median change with the same kind of interval as `race`; changes inside `--noise-pct` (default 1) do not count. Quality gets an exact sign test over tasks, using `score` if present and the pass rate otherwise. All verdicts share one 5% error budget.
+
+| Verdict | Meaning | Exit status |
+| --- | --- | --- |
+| `improved` | Quality or the objective is better, neither is worse | 0 |
+| `trade_off` | One is better, but quality dropped or the objective rose | nonzero |
+| `worse` | Quality or the objective is worse | nonzero |
+| `unclear` | The runs do not settle it | nonzero |
+
+A lower observed pass rate or score blocks `improved` even when the drop is not significant. The reverse does not hold: `tied` means no difference was seen, not that both are equally good. If the baseline itself wins the training split, it stays and the exit status is nonzero.
+
+Plan at least eight holdout tasks; with fewer, some verdicts are impossible whatever the numbers say. Repeats make each task steadier but do not replace tasks. Choosing a new candidate after every look at the same holdout uses it up, so add fresh tasks for the next round.
+
+`--tuning-cost-usd` is what the search for the pick cost you. The report divides it by the mean saving per holdout task, and only if the lower cost is supported.
+
+## Tournaments
+
+`agent-tune` judges finished runs. `tournament` also produces them, and it skips most of the runs a full grid would need.
+
+```sh
+superfine tournament docs/examples/tournament/plan.json --dry-run
+superfine tournament docs/examples/tournament/plan.json -o runs.jsonl --objective tokens
+```
+
+This [example](examples/tournament/) uses a pretend agent, so it needs no model and no account. [`claude.plan.json`](examples/tournament/claude.plan.json) shows the same plan with a real one.
+
+A plan names a `baseline`, the `configs` to try and the `tasks`:
+
+| Field | Meaning |
+| --- | --- |
+| `configs[].argv` | Command as an array, no shell. `{prompt}` and `{task}` come from the task, `{plan}` is the folder of the plan |
+| `configs[].env`, `model` | Extra environment variables, model name for the report |
+| `configs[].files` | Prompt or settings files the setup depends on. If one changes, old runs no longer count for it |
+| `grid.argv`, `grid.vary` | One setup for every combination of the listed values |
+| `tasks[].dir` | Folder copied fresh for each run; the agent works in the copy |
+| `tasks[].check` | Command that runs after the agent in the same copy. Exit status 0 means solved; a line `SCORE: 0.7` adds partial credit |
+| `tasks[].split` | `train` or `holdout`. Without it, `--holdout-pct` (default 60) divides tasks by a stable hash of their id |
+
+Keep checks outside `dir`, or the agent can read and edit them. The plan runs commands with your rights, and a copied folder is not a sandbox. Only start plans you trust.
+
+1. All challengers and the baseline run the same few training tasks. The weaker half leaves, the number of tasks doubles, and so on until one challenger has run them all.
+2. A challenger must be at least as reliable in training as the baseline, unless you set `--min-pass-rate`, and better on `--objective`.
+3. Only then do the two finalists run the holdout, compared as described [above](#compare-with-what-you-use-today). The final stops early once the challenger could no longer win even with perfect results on every remaining task.
+
+The exit status is 0 only for a new champion.
+
+Superfine reads time itself. Tokens and cost come from `claude -p --output-format json` (or `stream-json --verbose`), from `codex exec --json`, or from any program that prints `{"superfine":{"total_tokens":1200,"cost_usd":0.01}}`. Codex reports no price.
+
+Every finished run is appended to `--out`. After Ctrl-C, a crash, `--max-runs` or `--budget-usd`, the same command continues where it stopped. The budget is checked before each run, so the runs already started can exceed it. Three broken runs in a row, for example during an outage or at a rate limit, stop the tournament without being recorded. `--jobs` runs several at once but inflates their time.
+
+### A loop that learns
+
+```sh
+superfine tournament docs/examples/autolearn/plan.json -o runs.jsonl \
+  --objective tokens --generations 2 --learn champion.json
+```
+
+`propose` in the plan is a command that suggests the next setups. `{request}` is the path of a JSON file with the champion and all training results, including the end of each check's output. It prints `{"configs":[...]}`. Superfine itself still calls no model; the command can, for example with GEPA through `superfine with gepa`. It never receives holdout results, but it runs with your rights and could read the plan, so do not tell a model where the plan is.
+
+`--learn` stores the champion. The next tournament defends it, whatever baseline the plan names. All generations of one call share a 5% error budget, so more generations need more holdout tasks. Separate calls do not know of each other: once you have tested many ideas on one holdout, add fresh tasks.
+
+## Results of other harnesses
+
+```sh
+superfine import results.json --list
+superfine import results.json | superfine agent-tune - --baseline my-provider --objective cost
+```
+
+`import` recognises a promptfoo JSON export, an Inspect log (`.json`, or `inspect log dump run.eval > run.json`) and a SynergyCoder bench ledger. Several files can be combined. `--only NAME` picks configs and `--shared` keeps the tasks all of them ran, because a comparison needs the same tasks. Unknown costs stay unknown. Cached promptfoo results have no real latency; the command tells you if it finds any.

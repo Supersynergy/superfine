@@ -2,9 +2,9 @@
   <img src="docs/assets/superfine.png" width="100%" alt="Superfine 3.2 — a stream of light passing through a timing plane">
 </p>
 
-<p align="center"><strong>Benchmark commands, sessions and HTTP requests. Check the answers before calling a winner.</strong></p>
+<p align="center"><strong>Benchmark commands and coding agents. Check the answers before calling a winner.</strong></p>
 <p align="center">
-  <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.2.0">Download</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.3.0">Download</a> &nbsp;·&nbsp;
   <a href="docs/methods.md">How it works</a> &nbsp;·&nbsp;
   <a href="docs/benchmarks/README.md">Measurements</a> &nbsp;·&nbsp;
   <a href="docs/ranking.md">Search quality</a> &nbsp;·&nbsp;
@@ -13,10 +13,10 @@
 
 ## Start with two commands
 
-Download a [release archive](https://github.com/Supersynergy/superfine/releases/tag/v3.2.0) or build with Rust 1.97+:
+Download a [release archive](https://github.com/Supersynergy/superfine/releases/tag/v3.3.0) or build with Rust 1.97+:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.2.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.3.0 superfine
 ```
 
 Compare a direct executable with the same operation through a shell on macOS or Linux:
@@ -26,6 +26,24 @@ superfine race -r 24 --check 'printf hello' 'sh -c "printf hello"'
 ```
 
 Superfine checks stdout once, then alternates the order of the two commands. Each round yields a paired difference. If the interval overlaps the noise band, the verdict is **inconclusive**. For a single command, try `superfine 'git --version'`.
+
+## Which agent setup is better?
+
+Model, prompt, effort, tools: every combination costs time and money to test. `tournament` runs them on your own tasks and knocks out weak ones early. The survivor then has to beat your current setup on tasks it was not chosen on.
+
+Try it with a pretend agent, without a model or an account:
+
+```sh
+git clone https://github.com/Supersynergy/superfine && cd superfine
+superfine tournament docs/examples/tournament/plan.json -o runs.jsonl --objective tokens
+```
+
+- **Fewer runs.** This example takes 56 runs instead of 120. Everything already measured is kept, so you can stop and continue.
+- **No lucky winners.** "Unclear" keeps your current setup. The final uses paired tasks and an exact test, not two averages.
+- **It can learn.** A command of your choice proposes new setups from the failures, and `--learn` remembers the champion.
+- **Works with results you have.** `superfine import` reads promptfoo exports and Inspect logs.
+
+[Plans, budgets and the learning loop →](docs/ranking.md#tournaments) · [Example for Claude Code →](docs/examples/tournament/claude.plan.json)
 
 ## Twelve inputs, one process
 
@@ -55,6 +73,9 @@ Twelve paired rounds per workload on one Apple Silicon host. The gains come from
 | Is the new build slower? | [`superfine compare before.json after.json --fail-on-regression`](docs/methods.md#compare-revisions) |
 | How long does a user wait inside a session? | [`superfine session --input requests.txt 'cat'`](docs/methods.md#sessions-and-http) |
 | Are the responses successful? | [`superfine http --jobs 2 -r 6 http://localhost:8080/health`](docs/methods.md#sessions-and-http) |
+| Where does a process or agent lose time before it acts? | [`superfine phases -r 5 --tree 'git status --short'`](docs/methods.md#phases-of-a-process) |
+| Which options make it faster? | [`superfine search --param 'j=1,4' 'rg -j {j} fn src'`](docs/methods.md#search-for-faster-options) |
+| Which agent setup is better on my tasks? | [`superfine tournament plan.json -o runs.jsonl`](docs/ranking.md#tournaments) |
 | Which endpoint is faster? | [`superfine http -r 12 --warmup 1 --compressed https://a.example/ https://b.example/`](docs/methods.md#sessions-and-http) |
 | Can a long run resume after a failure? | [`superfine sweep --to 20 --key demo-v1 --out trials.jsonl 'echo {n}'`](docs/methods.md#resumable-sweeps) |
 | Can my agent inspect a report? | [`superfine mcp run.json`](docs/methods.md#reports-and-agents) |
@@ -68,6 +89,18 @@ superfine http -r 12 --warmup 1 --compressed http://localhost:8080/old http://lo
 ```
 
 To compare tools written in different languages, list them in a manifest. [Tool bench](docs/benchmarks/tool-bench/README.md) checks each command's output before timing it.
+
+## From launch to the first action
+
+`phases` shows when a process is created, prints, reaches your marks and exits. Next to each step it reports CPU time, so you can tell computing from waiting. `search` then tries options and repeats the winner's gain in fresh rounds.
+
+```sh
+superfine phases -r 5 --tty --until first_text --tree 'claude'
+superfine phases -r 3 --agent claude "claude -p 'Read note.txt' --allowedTools Read --output-format stream-json --verbose"
+superfine search --check --param 'j=1,2,4' 'rg --sort path -j {j} fn src'
+```
+
+The second command runs a real agent three times and uses your quota. For large option spaces, `superfine init` installs Optuna in its own environment; GEPA, DSPy, Opik and Rustuna are available the same way. [Details →](docs/methods.md#optional-engines)
 
 ## Speed with a quality floor
 
@@ -85,6 +118,8 @@ superfine agent-tune docs/examples/agent-runs.jsonl
 ```
 
 ![agent-tune on a synthetic example: large is beaten on cost, tokens and time, small fails a task, small-checked is picked and passes the holdout](docs/assets/agent-tune.svg)
+
+Add `--baseline NAME` to accept a setup only if it measurably beats the one you use today.
 
 [Fields, limits and objectives →](docs/ranking.md#agent-configurations)
 

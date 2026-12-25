@@ -1,3 +1,17 @@
+# Superfine 3.3.0
+
+- Run agent setups against each other with `tournament`. Weak setups leave after a few tasks; the survivor meets your current setup on tasks nobody was selected on. Each run gets a fresh copy of the task folder and an independent check. `--budget-usd`, `--max-runs` and an append-only result file make long tournaments safe to stop and continue.
+- Improve setups in a loop: `propose` in the plan names a command that suggests new setups from training failures, `--generations` repeats the cycle within one error budget, and `--learn` remembers the champion for next time.
+- Use results you already have. `import` reads promptfoo exports, Inspect logs and SynergyCoder bench ledgers, and `agent-tune -` reads rows from stdin.
+
+- See where a process spends its time with `phases`: spawn, first output, your own marks, file changes and exit, each with the CPU time used so far. `--tty` measures interactive programs, `--tree` lists helpers and replaced executables, `--agent claude|codex` marks the way to the first action.
+- Find faster options with `search`. It compares every candidate with the baseline in the same round, halves the field or asks Optuna, and accepts a winner only after fresh rounds.
+- Install Optuna, GEPA, DSPy, Opik or Rustuna with `init` and run them through `with`. Nothing is downloaded otherwise.
+- Read `phases`, `search` and `tournament` reports through `superfine mcp`.
+- Compare an `agent-tune` pick with your current setup using `--baseline`. The pick is accepted only if paired holdout tasks support an improvement; "unclear" keeps the baseline. `--tuning-cost-usd` reports after how many tasks the search has paid for itself.
+- Repeat tasks in `agent-tune` input. Runs are averaged per task, and tasks that pass only sometimes are listed. Exact copies of a row are still rejected.
+- Grade agent runs with `score`, `--min-score` and `--objective quality`, and record `model` and `prompt_hash`. `cost_usd` and `total_tokens` may be missing; an unknown value is never treated as zero. A run that failed without reporting usage counts as a failure and does not hide the metric.
+
 # Superfine 3.2.0
 
 - Compare up to eight HTTP endpoints in one `superfine http` run. Requests run in balanced rounds; every endpoint gets median, p95 and TTFB statistics plus a paired change verdict against the first endpoint, using a family-wise interval and `--noise-pct`. `--warmup N` runs excluded priming requests per endpoint, and `--compressed` lets curl negotiate gzip or brotli like a browser so timing and transferred bytes reflect real clients. Single-endpoint reports keep their fields and add `warmup`, `first_warmup_ms` and `compressed`.

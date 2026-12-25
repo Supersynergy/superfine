@@ -1,6 +1,6 @@
-# Superfine 3.2
+# Superfine 3.3
 
-[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.2.0) · [Messprotokoll](benchmarks/README.md)
+[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.3.0) · [Messprotokoll](benchmarks/README.md)
 
 Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit und zeigt, ob sich die Ergebnisse trotz der Schwankungen unterscheiden. Bei Suchaufgaben legst du fest, welche Treffer enthalten sein müssen.
 
@@ -9,7 +9,7 @@ Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit
 Das passende Archiv aus dem Release entpacken und im entpackten Ordner `./superfine --version` ausführen. Alternativ aus dem Quellcode installieren:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.2.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.3.0 superfine
 ```
 
 ## Ein fairer Vergleich
@@ -41,6 +41,20 @@ superfine agent-tune docs/examples/agent-runs.jsonl
 
 Hier scheitert die billigste Einstellung an einer Aufgabe. Gewählt wird die günstigste, die beide schafft, und danach an einer dritten Aufgabe geprüft. Auch dieses Beispiel ist konstruiert.
 
+Mit `--baseline NAME` wird eine Einstellung nur angenommen, wenn sie deine heutige messbar schlägt. Bleibt es unklar, behältst du die alte.
+
+## Welche Einstellung ist die beste?
+
+`tournament` lässt mehrere Einstellungen eines Agenten auf deinen eigenen Aufgaben gegeneinander antreten. Schwache fliegen nach wenigen Aufgaben raus. Wer übrig bleibt, muss deine heutige Einstellung auf neuen Aufgaben schlagen.
+
+```sh
+superfine tournament docs/examples/tournament/plan.json -o runs.jsonl --objective tokens
+```
+
+Das Beispiel nutzt einen nachgestellten Agenten und braucht weder Modell noch Konto. Es kommt mit 56 statt 120 Läufen aus. Nach einem Abbruch macht derselbe Befehl dort weiter, wo er aufgehört hat.
+
+Mit `--learn champion.json` merkt sich Superfine den Sieger und lässt ihn beim nächsten Mal seinen Platz verteidigen. Ein eigener Befehl kann aus den Fehlern neue Einstellungen vorschlagen. Ergebnisse aus promptfoo und Inspect liest `superfine import`. [Alle Felder und Grenzen (Englisch)](ranking.md#tournaments)
+
 ## Adressen und Werkzeuge vergleichen
 
 Gib zwei bis acht URLs an. Superfine ruft sie abwechselnd auf und zeigt je Adresse Median, p95 und die Zeit bis zum ersten Byte, dazu ein Urteil gegenüber der ersten:
@@ -50,6 +64,23 @@ superfine http -r 12 --warmup 1 --compressed http://localhost:8080/old http://lo
 ```
 
 Werkzeuge in verschiedenen Sprachen vergleichst du über eine Liste in einer JSON-Datei. [Tool bench](benchmarks/tool-bench/README.md) prüft vor der Messung, ob jeder Befehl die erwartete Ausgabe liefert.
+
+## Vom Start bis zur ersten Aktion
+
+`phases` zeigt, wann ein Prozess entsteht, etwas ausgibt, deine Marken erreicht und endet. Die CPU-Zeit daneben verrät, ob ein Schritt rechnet oder wartet. Nur Rechenzeit wird durch schnelleren Code kürzer.
+
+```sh
+superfine phases -r 5 --tty --until first_text --tree 'claude'
+superfine phases -r 3 --agent claude "claude -p 'Lies note.txt' --allowedTools Read --output-format stream-json --verbose"
+```
+
+Der zweite Befehl startet den Agenten dreimal wirklich und verbraucht Kontingent. `search` probiert Optionen durch und misst den Gewinner in neuen Runden nach:
+
+```sh
+superfine search --check --param 'j=1,2,4' 'rg --sort path -j {j} fn src'
+```
+
+`superfine init` richtet Optuna und GEPA in eigenen Umgebungen ein, `superfine init all` zusätzlich DSPy, Opik und Rustuna. Mit `superfine with opik python optimize.py` läuft dein Skript darin, die Telemetrie ist abgeschaltet. [Einzelheiten](methods.md#phases-of-a-process)
 
 ## Mehrere Eingaben bündeln
 

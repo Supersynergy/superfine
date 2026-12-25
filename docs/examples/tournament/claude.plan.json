@@ -1,0 +1,29 @@
+{
+  "baseline": "current",
+  "configs": [
+    {
+      "name": "current",
+      "argv": ["claude", "-p", "{prompt}", "--output-format", "json", "--permission-mode", "acceptEdits"]
+    }
+  ],
+  "grid": {
+    "argv": ["claude", "-p", "{prompt}", "--output-format", "json", "--permission-mode", "acceptEdits", "--model", "{model}", "--effort", "{effort}"],
+    "vary": {"model": ["sonnet", "haiku"], "effort": ["low", "medium"]}
+  },
+  "tasks": [
+    {
+      "id": "fix-parser",
+      "split": "train",
+      "prompt": "The tests fail. Find the bug in src and fix it. Do not change the tests.",
+      "dir": "tasks/fix-parser",
+      "check": ["sh", "{plan}/checks/fix-parser.sh"]
+    },
+    {
+      "id": "add-flag",
+      "split": "holdout",
+      "prompt": "Add a --json flag to the command line tool and document it in the README.",
+      "dir": "tasks/add-flag",
+      "check": ["sh", "{plan}/checks/add-flag.sh"]
+    }
+  ]
+}

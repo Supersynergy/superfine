@@ -1,0 +1,36 @@
+{
+  "baseline": "careful",
+  "configs": [
+    {"name": "careful", "argv": ["sh", "{plan}/run.sh", "careful", "{prompt}"]},
+    {"name": "lean", "argv": ["sh", "{plan}/run.sh", "lean", "{prompt}"]},
+    {"name": "verbose", "argv": ["sh", "{plan}/run.sh", "verbose", "{prompt}"]},
+    {"name": "hasty", "argv": ["sh", "{plan}/run.sh", "hasty", "{prompt}"]},
+    {"name": "sloppy", "argv": ["sh", "{plan}/run.sh", "sloppy", "{prompt}"]}
+  ],
+  "tasks": [
+    {"id": "double-1", "prompt": "1", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-2", "prompt": "2", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-3", "prompt": "3", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-4", "prompt": "4", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-5", "prompt": "5", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-6", "prompt": "6", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-7", "prompt": "7", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-8", "prompt": "8", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-9", "prompt": "9", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-10", "prompt": "10", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-11", "prompt": "11", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-12", "prompt": "12", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-13", "prompt": "13", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-14", "prompt": "14", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-15", "prompt": "15", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-16", "prompt": "16", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-17", "prompt": "17", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-18", "prompt": "18", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-19", "prompt": "19", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-20", "prompt": "20", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-21", "prompt": "21", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-22", "prompt": "22", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-23", "prompt": "23", "check": ["sh", "{plan}/check.sh", "{prompt}"]},
+    {"id": "double-24", "prompt": "24", "check": ["sh", "{plan}/check.sh", "{prompt}"]}
+  ]
+}

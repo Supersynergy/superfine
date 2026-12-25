@@ -75,6 +75,49 @@ Use HTTP only on endpoints you own or are authorized to measure. Each GET launch
 
 Pass two to eight URLs to compare them in balanced rounds (A B, B A, rotating for larger sets). Each endpoint gets median, p95 and TTFB distributions plus a paired change against the first endpoint, with a family-wise median interval and a `--noise-pct` verdict. `--jobs` must be 1 in comparison mode. `--warmup N` runs N excluded requests per endpoint before measurement and records `first_warmup_ms`. `--compressed` passes `--compressed` to curl so gzip or brotli responses are negotiated and decoded like a browser; reported bytes are then the transferred compressed body, not the decoded size.
 
+## Phases of a process
+
+```sh
+superfine phases -r 10 --tree 'git status --short'
+superfine phases -r 10 --mark ready=listening --until ready 'node server.js'
+superfine phases -r 10 --mark-file built=dist/app.js --prepare 'rm -f dist/app.js' 'node build.js'
+```
+
+- **Points.** `spawned` is when the operating system has created the process, `first_output` the first byte on stdout or stderr, `exit` its end. `--mark NAME=TEXT` adds the first occurrence of a literal text, `--mark-file NAME=PATH` the first change of a file. `--agent claude|codex` adds marks for the JSON events of these agents. A mark you declare must appear in every run; agent marks are optional.
+- **Computing or waiting.** `CPU ms` is the CPU time of the process, its living descendants and reaped children up to that point. A step with CPU/wall ≥ 0.70 is `computing`, below 0.30 `waiting`. Faster code shortens computing. Waiting needs another cure: fewer round trips, a warm connection, less to load. Values above 100% mean several cores. Linux counts CPU in ticks of about 10 ms.
+- **Interactive programs.** `--tty` runs the command in a 120×40 pseudo terminal, answers basic terminal queries and adds `first_text`, the first visible character. `--until NAME` stops the command once that point is reached; `--idle-ms N` stops it after N ms of silence and adds `settled`. Stopping sends SIGTERM to the process group, then SIGKILL after two seconds.
+- **Helpers.** `--tree` lists new descendants and replaced executables of round 1, for example `env → bash → node`. It samples every millisecond, so very short processes can be missed. Names only; arguments are never recorded.
+- **Comparison.** Several commands run in balanced rounds. Each point is compared with the same point of command #1. An interval needs at least ten rounds with the default settings; with fewer the verdict stays `inconclusive`.
+
+A program that buffers its output reaches a mark later than its own log suggests. Agent runs are real: they use your quota and execute tools. `--tty`, `--tree` and CPU times are not available on Windows.
+
+## Search for faster options
+
+```sh
+superfine search --check --param 'j=1,2,4' --param 'mmap=,--no-mmap' 'rg --sort path -j {j} {mmap} fn src'
+superfine search --goal ready --mark ready=listening --until ready --param 'opt=,--jitless' 'node {opt} server.js'
+```
+
+The first value of each `--param` is the baseline. An empty value drops the argument. Every measurement is paired with a baseline run of the same round.
+
+- `--engine halving` (default) measures all combinations, up to 256, drops the slower half and doubles the rounds. The last survivor wins; a dropped candidate never returns. `--engine optuna` proposes `--trials` candidates and suits larger spaces. It can miss the best combination.
+- `--check` rejects candidates whose stdout differs from the baseline. A candidate that fails is rejected too.
+- The winner runs `--confirm` fresh rounds against the baseline. Only `faster` counts. Otherwise the exit status is nonzero and the baseline stays.
+- `--metric cpu` minimizes CPU time, which is steadier than wall time on a busy host.
+
+## Optional engines
+
+```sh
+superfine init --check
+superfine init --dry-run opik
+superfine init
+superfine with gepa python optimize.py
+```
+
+`init` (alias `initialize`) needs [uv](https://docs.astral.sh/uv/) and downloads packages only when you call it. Each engine gets its own environment with a pinned version; all other packages are limited to versions published before a fixed date. Without names it installs Optuna and GEPA. Opik needs about 600 MB. `SUPERFINE_ENGINES` changes the directory; delete an engine's folder to remove it.
+
+`with` runs a command in that environment and switches off the telemetry of Opik and Hugging Face. It does not keep data local: GEPA, DSPy and Opik send prompts to the model provider you configure.
+
 ## Resumable sweeps
 
 ```sh

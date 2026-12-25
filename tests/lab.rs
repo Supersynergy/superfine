@@ -1,5 +1,5 @@
 use assert_cmd::Command;
-use predicates::str::contains;
+use predicates::{prelude::PredicateBooleanExt, str::contains};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
@@ -46,7 +46,7 @@ fn self_describing_help_and_validation() {
     sf().arg("--version")
         .assert()
         .success()
-        .stdout(contains("superfine 3.2.0"));
+        .stdout(contains("superfine 3.3.0"));
     sf().arg("--help")
         .assert()
         .success()
@@ -283,6 +283,68 @@ fn quality_beats_fast_wrong_and_holdout_is_never_used_for_selection() {
 }
 
 #[test]
+fn agent_tune_replaces_a_baseline_only_on_paired_evidence() {
+    let d = tempdir().unwrap();
+    let file = d.path().join("runs.jsonl");
+    let write = |holdout: usize, new_cost: f64| {
+        let mut lines = String::new();
+        for i in 0..=holdout {
+            let split = if i == 0 { "train" } else { "holdout" };
+            for (config, cost) in [("old", 0.20), ("new", new_cost)] {
+                for run in 1..=2 {
+                    let row = json!({"config":config,"task_id":format!("t{i}"),"split":split,"run":run,
+                        "model":"m","prompt_hash":config,"accepted":true,"score":0.9,
+                        "ms":1000,"total_tokens":5000,"cost_usd":cost});
+                    lines.push_str(&format!("{row}\n"));
+                }
+            }
+        }
+        fs::write(&file, lines).unwrap();
+    };
+    let tune = |extra: &[&str]| {
+        let mut c = sf();
+        c.arg("agent-tune").arg(&file).args(["--objective", "cost"]);
+        c.args(extra);
+        c
+    };
+    let paid = ["--baseline", "old", "--tuning-cost-usd", "5"];
+
+    write(10, 0.10);
+    let data = report(tune(&paid).arg("--json"));
+    assert_eq!(data["comparison"]["verdict"], "improved");
+    assert_eq!(data["comparison"]["tasks"], 10);
+    assert_eq!(data["amortization"]["break_even_tasks"], 50);
+    assert_eq!(data["holdout"]["runs"], 20);
+    assert_eq!(data["holdout"]["prompt_hash"], "new");
+    tune(&paid)
+        .assert()
+        .success()
+        .stdout(contains("recovered after about 50 tasks"));
+
+    // Without a baseline a 0.5% gap still names a pick; against one it is noise.
+    write(10, 0.199);
+    tune(&[]).assert().success();
+    tune(&paid)
+        .assert()
+        .failure()
+        .stdout(contains("verdict: unclear").and(contains("is not recovered")))
+        .stderr(contains("do not promote"));
+    write(3, 0.10);
+    tune(&paid)
+        .assert()
+        .failure()
+        .stdout(contains("cannot support a verdict"));
+    tune(&["--baseline", "typo"])
+        .assert()
+        .failure()
+        .stderr(contains("has no train rows"));
+    tune(&["--tuning-cost-usd", "5"])
+        .assert()
+        .failure()
+        .stderr(contains("--baseline"));
+}
+
+#[test]
 fn agent_tune_reads_the_documented_example_and_mcp_shows_the_report() {
     let example = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -303,7 +365,7 @@ fn agent_tune_reads_the_documented_example_and_mcp_shows_the_report() {
     sf().args(["agent-tune", "--objective", "fast", example])
         .assert()
         .failure()
-        .stderr(contains("balanced|cost|tokens|latency"));
+        .stderr(contains("balanced, cost, tokens, latency"));
     sf().args(["agent-tune", example, "--save"])
         .arg(&saved)
         .assert()
@@ -674,4 +736,475 @@ fn streaming_json_preserves_every_variant_and_summary() {
         json["results"][35]["summary"]["time_wall_clock"]["median"],
         36.
     );
+}
+
+#[cfg(unix)]
+fn phase<'a>(command: &'a Value, name: &str) -> &'a Value {
+    command["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["phase"] == name)
+        .unwrap_or_else(|| panic!("missing phase {} in {}", name, command))
+}
+
+#[cfg(unix)]
+#[test]
+fn phases_time_marks_files_and_exit_in_order() {
+    let d = tempdir().unwrap();
+    let data = report(
+        sf().args(["phases", "-r", "2", "--json", "--dir"])
+            .arg(d.path())
+            .args(["--prepare", "rm -f made"])
+            .args(["--mark", "half=mid", "--mark-file", "made=made"])
+            .arg(
+                "sh -c 'echo start; sleep 0.1; echo mid >&2; sleep 0.1; echo x > made; sleep 0.1'",
+            ),
+    );
+    let command = &data["commands"][0];
+    let at = |name: &str| {
+        assert_eq!(phase(command, name)["seen"], 2, "{}", name);
+        phase(command, name)["at_ms"]["median"].as_f64().unwrap()
+    };
+    assert!(at("spawned") <= at("first_output"));
+    assert!(at("half") - at("first_output") > 80.);
+    assert!(at("made") - at("half") > 80.);
+    assert!(at("exit") - at("made") > 80.);
+    assert_eq!(phase(command, "half")["kind"], "waiting");
+}
+
+#[cfg(unix)]
+#[test]
+fn phases_stop_the_whole_group_and_report_failures() {
+    let d = tempdir().unwrap();
+    let late = d.path().join("late");
+    // The helper would write the file after two seconds if it survived the stop.
+    let command = "sh -c '(sleep 2; echo x > late) & echo ready; sleep 20'";
+    let start = std::time::Instant::now();
+    let data = report(
+        sf().args([
+            "phases", "-r", "1", "--json", "--until", "ok", "--mark", "ok=ready",
+        ])
+        .arg("--dir")
+        .arg(d.path())
+        .arg(command),
+    );
+    assert!(start.elapsed().as_secs() < 8);
+    assert!(data["commands"][0]["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|p| p["phase"] != "exit"));
+    std::thread::sleep(std::time::Duration::from_millis(2300));
+    assert!(!late.exists());
+
+    for (args, message) in [
+        (&["--timeout-ms", "200", "sleep 20"][..], "timed out"),
+        (&["sh -c 'echo a; exit 3'"], "exit status: 3"),
+        (&["--mark", "never=xyz", "echo a"], "never 0/1"),
+        (&["--mark", "exit=a", "echo a"], "already taken"),
+        (&["--until", "nope", "echo a"], "nope"),
+    ] {
+        sf().args(["phases", "-r", "1"])
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(contains(message));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn phases_give_interactive_programs_a_terminal_that_answers() {
+    // Asks for the cursor position and prints only after a terminal replied.
+    let script = "test -t 0 && test -t 1 || exit 9; stty raw -echo; printf \"\\033[6n\"; \
+                  head -c 6 >/dev/null; printf seen; sleep 20";
+    let data = report(sf().args([
+        "phases",
+        "-r",
+        "1",
+        "--json",
+        "--tty",
+        "--timeout-ms",
+        "8000",
+        "--until",
+        "first_text",
+        &format!("sh -c '{script}'"),
+    ]));
+    let command = &data["commands"][0];
+    assert!(phase(command, "first_text")["at_ms"]["median"]
+        .as_f64()
+        .is_some());
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn phases_tree_names_helpers_and_replaced_executables() {
+    let d = tempdir().unwrap();
+    let save = d.path().join("phases.json");
+    let data = report(
+        sf().args(["phases", "-r", "1", "--tree", "--json", "--save"])
+            .arg(&save)
+            .arg("sh -c 'sleep 0.2; secret=hunter2; exec sleep 0.2'"),
+    );
+    let tree = data["commands"][0]["samples"][0]["tree"]
+        .as_array()
+        .unwrap();
+    assert!(tree
+        .iter()
+        .any(|e| e["name"] == "sleep" && e["depth"] == 0 && e["replaced"].is_string()));
+    assert!(tree.iter().any(|e| e["depth"] == 1));
+    assert!(!json!(tree).to_string().contains("hunter2"));
+
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"superfine_report","arguments":{}}}),
+    ]
+    .iter()
+    .map(|v| format!("{v}\n"))
+    .collect::<String>();
+    let out = sf().arg("mcp").arg(&save).write_stdin(input).assert();
+    let out = String::from_utf8(out.success().get_output().stdout.clone()).unwrap();
+    assert!(out.contains("longest_step"));
+    assert!(!out.contains("hunter2") && !out.contains("samples"));
+}
+
+#[cfg(unix)]
+#[test]
+fn search_confirms_a_real_gain_and_rejects_wrong_or_broken_candidates() {
+    let base = ["search", "-r", "2", "--confirm", "10", "--json"];
+    let data = report(
+        sf().args(base)
+            .args(["--check", "--param", "pause=0.2,0.02,0", "--param"])
+            .arg("mode=ok,wrong,broken")
+            .arg("sh -c 'sleep {pause}; case {mode} in ok) echo x;; wrong) echo y;; *) exit 1;; esac'"),
+    );
+    // Only pause=0.02 and pause=0 with mode=ok are both faster and correct.
+    assert_eq!(data["rejected"], 6);
+    assert_eq!(data["winner"]["mode"], "ok");
+    assert_ne!(data["winner"]["pause"], "0.2");
+    assert_eq!(data["confirmation"]["verdict"], "faster");
+    assert_eq!(data["accepted"], true);
+
+    sf().args(base)
+        .args(["--param", "pause=0,0.1", "sleep {pause}"])
+        .assert()
+        .failure()
+        .stderr(contains("keep the baseline"));
+    sf().args(base)
+        .args(["--param", "code=1,0", "sh -c 'exit {code}'"])
+        .assert()
+        .failure()
+        .stderr(contains("the baseline failed"));
+}
+
+#[test]
+fn engines_are_listed_and_never_installed_implicitly() {
+    let d = tempdir().unwrap();
+    let engines = d.path().join("engines");
+    let mut check = sf();
+    let data =
+        report(
+            check
+                .env("SUPERFINE_ENGINES", &engines)
+                .args(["initialize", "--check", "--json"]),
+        );
+    let list = data["engines"].as_array().unwrap();
+    assert!(list.iter().any(|e| e["name"] == "opik"));
+    assert!(list.iter().all(|e| e["state"] == "missing"));
+    for args in [
+        &["with", "optuna", "python", "-c", "pass"][..],
+        &[
+            "search", "--engine", "optuna", "--param", "x=1,2", "echo {x}",
+        ],
+    ] {
+        sf().env("SUPERFINE_ENGINES", &engines)
+            .args(args)
+            .assert()
+            .failure()
+            .stderr(contains("superfine init optuna"));
+    }
+    // A receipt from another version, or an interrupted install, is not "ready".
+    fs::create_dir_all(engines.join("gepa")).unwrap();
+    fs::create_dir_all(engines.join("optuna")).unwrap();
+    fs::write(engines.join("optuna/superfine.json"), "{}").unwrap();
+    let mut again = sf();
+    let data = report(
+        again
+            .env("SUPERFINE_ENGINES", &engines)
+            .args(["init", "--check", "--json"]),
+    );
+    let state = |name: &str| {
+        let list = data["engines"].as_array().unwrap();
+        list.iter().find(|e| e["name"] == name).unwrap()["state"].clone()
+    };
+    assert_eq!(state("gepa"), "incomplete");
+    assert_eq!(state("optuna"), "outdated");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_candidate_dropped_by_halving_never_wins() {
+    let d = tempdir().unwrap();
+    // a and b lead the first two rounds and slow down later; c is dropped before that.
+    let script = "echo >> n-{x}; n=$(wc -l < n-{x}); case {x}-$((n > 2)) in \
+                  base-*) sleep 0.2;; c-*) sleep 0.05;; *-1) sleep 0.1;; esac";
+    // The exit status depends on the confirmation, which a busy host can spoil.
+    let out = sf()
+        .args(["search", "-r", "2", "--confirm", "6", "--json", "--dir"])
+        .arg(d.path())
+        .args(["--param", "x=base,a,b,c"])
+        .arg(format!("sh -c '{script}'"))
+        .output()
+        .unwrap();
+    let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let winner = data["data"]["winner"]["x"].as_str().unwrap();
+    assert!(winner == "a" || winner == "b", "{}", winner);
+}
+
+#[cfg(unix)]
+mod tournament {
+    use super::*;
+
+    /// NAME TOKENS FAIL_EVERY PROMPT: solves the task unless its number divides FAIL_EVERY.
+    const AGENT: &str = r#"n=$(printf %s "$4" | tr -dc 0-9)
+echo x >> "$COUNT"
+case $1 in
+  outage) echo "rate limit" >&2; exit 1;;
+  hang) sleep 30;;
+esac
+[ $((n % $3)) -eq 0 ] || echo ok > result.txt
+echo "{\"superfine\":{\"total_tokens\":$2,\"cost_usd\":0.0$2}}"
+"#;
+
+    struct Lab(tempfile::TempDir);
+
+    impl Lab {
+        fn new() -> Self {
+            let d = tempdir().unwrap();
+            fs::write(d.path().join("agent.sh"), AGENT).unwrap();
+            fs::create_dir(d.path().join("fixture")).unwrap();
+            fs::write(d.path().join("fixture/seed.txt"), "seed").unwrap();
+            Self(d)
+        }
+
+        fn setup(name: &str, tokens: u32, fail_every: u32) -> Value {
+            json!({"name":name,"argv":["sh","{plan}/agent.sh",name,tokens.to_string(),fail_every.to_string(),"{prompt}"]})
+        }
+
+        fn plan(&self, configs: &[Value], extra: Value) {
+            let tasks: Vec<Value> = (1..=20)
+                .map(|i| {
+                    json!({"id":format!("t{i}"),"prompt":format!("task {i}"),"dir":"fixture",
+                        "split":if i % 2 == 0 {"holdout"} else {"train"},
+                        "check":["sh","-c","test -s result.txt && test -s seed.txt"]})
+                })
+                .collect();
+            let mut plan = json!({"baseline":"now","configs":configs,"tasks":tasks});
+            for (k, v) in extra.as_object().unwrap() {
+                plan[k] = v.clone();
+            }
+            fs::write(self.0.path().join("plan.json"), plan.to_string()).unwrap();
+        }
+
+        fn run(&self, extra: &[&str]) -> Command {
+            let mut c = sf();
+            c.current_dir(self.0.path())
+                .env("COUNT", self.0.path().join("count"))
+                .timeout(std::time::Duration::from_secs(60))
+                .args(["tournament", "plan.json", "-o", "rows.jsonl", "--objective"])
+                .arg("tokens")
+                .args(extra);
+            c
+        }
+
+        fn starts(&self) -> usize {
+            fs::read_to_string(self.0.path().join("count")).map_or(0, |s| s.lines().count())
+        }
+    }
+
+    #[test]
+    fn finds_the_better_setup_with_fewer_runs_and_continues_files() {
+        let lab = Lab::new();
+        let s = Lab::setup;
+        lab.plan(
+            &[
+                s("now", 500, 99),
+                s("lean", 250, 99),
+                s("broken", 50, 1),
+                s("slow", 900, 99),
+                s("half", 60, 3),
+            ],
+            json!({}),
+        );
+        lab.run(&["--dry-run"])
+            .assert()
+            .success()
+            .stdout(contains("would take 100"));
+        assert_eq!(lab.starts(), 0);
+        // Interrupted by a limit, then continued without repeating a run.
+        lab.run(&["--max-runs", "7"])
+            .assert()
+            .failure()
+            .stderr(contains("the same command continues").and(contains("--max-runs is reached")));
+        assert_eq!(lab.starts(), 7);
+        let mut torn = fs::read_to_string(lab.0.path().join("rows.jsonl")).unwrap();
+        torn.push_str("{\"config\":\"now\",\"ta");
+        fs::write(lab.0.path().join("rows.jsonl"), torn).unwrap();
+        let data = report(&mut lab.run(&["--json", "--jobs", "2"]));
+        assert_eq!(data["champion"], "lean");
+        assert_eq!(data["accepted"], true);
+        let executed = data["runs"]["executed"].as_u64().unwrap() as usize;
+        assert_eq!(executed + 7, lab.starts());
+        assert!(lab.starts() < 60, "{}", lab.starts());
+        // Holdout runs only for the two finalists.
+        let rows = fs::read_to_string(lab.0.path().join("rows.jsonl")).unwrap();
+        let rows: Vec<Value> = rows
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(rows.len(), lab.starts());
+        assert!(rows
+            .iter()
+            .filter(|r| r["split"] == "holdout")
+            .all(|r| r["config"] == "now" || r["config"] == "lean"));
+        // Same name, other command: old rows must not speak for it.
+        lab.plan(&[s("now", 500, 99), s("lean", 240, 99)], json!({}));
+        lab.run(&[])
+            .assert()
+            .failure()
+            .stderr(contains("'lean' changed"));
+    }
+
+    #[test]
+    fn an_outage_is_not_a_verdict() {
+        let lab = Lab::new();
+        lab.plan(
+            &[Lab::setup("now", 5, 99), Lab::setup("outage", 1, 99)],
+            json!({}),
+        );
+        // One worker alternates the setups, so breaks are never consecutive: they count.
+        lab.run(&[])
+            .assert()
+            .failure()
+            .stderr(contains("baseline stays"));
+        let lab = Lab::new();
+        lab.plan(
+            &[Lab::setup("now", 5, 99), Lab::setup("x", 1, 99)],
+            json!({}),
+        );
+        let gone = json!({"name":"now","argv":["sh","-c","echo limit >&2; exit 1"]});
+        let same = json!({"name":"x","argv":["sh","-c","echo limit >&2; exit 1 #"]});
+        lab.plan(&[gone, same], json!({}));
+        lab.run(&[])
+            .assert()
+            .failure()
+            .stderr(contains("3 runs in a row broke").and(contains("limit")));
+        assert_eq!(
+            fs::read_to_string(lab.0.path().join("rows.jsonl")).unwrap(),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_hopeless_final_stops_early_and_timeouts_fail() {
+        let lab = Lab::new();
+        // Better on odd training tasks, but it fails every second holdout task.
+        lab.plan(
+            &[Lab::setup("now", 500, 99), Lab::setup("overfit", 100, 2)],
+            json!({}),
+        );
+        let out = lab.run(&["--json"]).output().unwrap();
+        assert!(!out.status.success());
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["data"]["champion"], "now");
+        assert_eq!(v["data"]["generations"][0]["stopped_early"], true);
+        assert!(lab.starts() < 40, "{}", lab.starts());
+
+        let lab = Lab::new();
+        lab.plan(
+            &[Lab::setup("now", 5, 99), Lab::setup("hang", 1, 99)],
+            json!({}),
+        );
+        lab.run(&["--timeout-ms", "300"])
+            .assert()
+            .failure()
+            .stdout(contains("now stays"));
+    }
+
+    #[test]
+    fn learning_keeps_a_champion_and_proposals_see_only_training() {
+        let lab = Lab::new();
+        let script = r#"cp "$1" "seen-$(ls | grep -c seen-).json"
+t=$(ls | grep -c seen-); t=$((400 - 100 * t))
+echo "{\"configs\":[{\"name\":\"try-$t\",\"argv\":[\"sh\",\"{plan}/agent.sh\",\"try\",\"$t\",\"99\",\"{prompt}\"]}]}""#;
+        fs::write(lab.0.path().join("propose.sh"), script).unwrap();
+        lab.plan(
+            &[Lab::setup("now", 500, 99)],
+            json!({"propose":["sh","propose.sh","{request}"]}),
+        );
+        let data = report(&mut lab.run(&["--json", "-g", "2", "--learn", "champion.json"]));
+        assert_eq!(data["champion"], "try-200");
+        assert_eq!(data["alpha"], 0.025);
+        let seen = fs::read_to_string(lab.0.path().join("seen-1.json")).unwrap();
+        let seen: Value = serde_json::from_str(&seen).unwrap();
+        assert_eq!(seen["champion"]["name"], "try-300");
+        let training = seen["training"].as_array().unwrap();
+        assert!(!training.is_empty());
+        assert!(training.iter().all(|r| {
+            let id = r["task_id"].as_str().unwrap()[1..].parse::<u32>().unwrap();
+            id % 2 == 1
+        }));
+        let saved = fs::read_to_string(lab.0.path().join("champion.json")).unwrap();
+        let saved: Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(saved["champion"]["name"], "try-200");
+        assert_eq!(saved["history"].as_array().unwrap().len(), 2);
+        // The champion defends its place although the plan names an older baseline.
+        lab.plan(&[Lab::setup("now", 500, 99)], json!({}));
+        lab.run(&["--learn", "champion.json"])
+            .assert()
+            .failure()
+            .stdout(contains("try-200 stays"));
+    }
+}
+
+#[test]
+fn import_feeds_agent_tune() {
+    let d = tempdir().unwrap();
+    let file = d.path().join("results.json");
+    let results: Vec<Value> = (0..40)
+        .flat_map(|i| {
+            [("old", 900), ("new", 300)].map(|(name, tokens)| {
+                json!({"promptIdx":0,"testIdx":i,"provider":{"id":"echo","label":name},"success":true,
+                    "score":1,"latencyMs":100 + i,"tokenUsage":{"total":tokens}})
+            })
+        })
+        .collect();
+    fs::write(
+        &file,
+        json!({"results":{"version":3,"results":results}}).to_string(),
+    )
+    .unwrap();
+    sf().arg("import")
+        .arg(&file)
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(contains("40      40  new"));
+    let rows = sf().arg("import").arg(&file).output().unwrap().stdout;
+    let data = report(
+        sf().args([
+            "agent-tune",
+            "-",
+            "--baseline",
+            "old",
+            "--objective",
+            "tokens",
+            "--json",
+        ])
+        .write_stdin(rows),
+    );
+    assert_eq!(data["selected"], "new");
+    assert_eq!(data["comparison"]["verdict"], "improved");
 }

@@ -1,0 +1,229 @@
+//! Read-only inspection of a process and its descendants. Executable names only:
+//! command lines can hold secrets.
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub(super) struct Event {
+    pub ms: f64,
+    pub depth: usize,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaced: Option<String>,
+}
+
+const MAX_PROCESSES: usize = 4096;
+
+/// The root and every living descendant as (pid, depth), parents first.
+pub(super) fn family(root: i32) -> Vec<(i32, usize)> {
+    let mut all = vec![(root, 0)];
+    let mut next = 0;
+    while next < all.len() && all.len() < MAX_PROCESSES {
+        let (pid, depth) = all[next];
+        next += 1;
+        for child in sys::children(pid) {
+            if all.iter().all(|(known, _)| *known != child) {
+                all.push((child, depth + 1));
+            }
+        }
+    }
+    all
+}
+
+/// CPU used so far by the family, including children that were already reaped.
+pub(super) fn cpu_ms(root: i32) -> Option<f64> {
+    let own = sys::cpu_ms(root)?;
+    Some(
+        own + family(root)
+            .into_iter()
+            .skip(1)
+            .filter_map(|(pid, _)| sys::cpu_ms(pid))
+            .sum::<f64>(),
+    )
+}
+
+/// Notes new processes and replaced executables between two looks.
+#[derive(Default)]
+pub(super) struct Tree {
+    known: Vec<(i32, String)>,
+    pub events: Vec<Event>,
+}
+
+impl Tree {
+    pub fn look(&mut self, root: i32, ms: f64) {
+        for (pid, depth) in family(root) {
+            let Some(name) = sys::name(pid) else {
+                continue;
+            };
+            let replaced = match self.known.iter_mut().find(|(p, _)| *p == pid) {
+                Some((_, old)) if *old == name => continue,
+                Some((_, old)) => Some(std::mem::replace(old, name.clone())),
+                None => {
+                    self.known.push((pid, name.clone()));
+                    None
+                }
+            };
+            self.events.push(Event {
+                ms,
+                depth,
+                name,
+                replaced,
+            });
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn basename(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
+}
+
+#[cfg(target_os = "macos")]
+mod sys {
+    use std::mem::{size_of_val, MaybeUninit};
+    use std::sync::OnceLock;
+
+    pub fn children(pid: i32) -> Vec<i32> {
+        let mut buf = [0i32; 1024];
+        // SAFETY: the buffer is writable for the passed size.
+        let found = unsafe {
+            libc::proc_listchildpids(pid, buf.as_mut_ptr().cast(), size_of_val(&buf) as i32)
+        };
+        if found <= 0 {
+            return vec![];
+        }
+        // The return unit differs between libproc calls; unused slots stay zero.
+        buf.iter().copied().take_while(|p| *p > 0).collect()
+    }
+
+    pub fn name(pid: i32) -> Option<String> {
+        let mut buf = [0u8; 4096];
+        // SAFETY: the buffer is writable for the passed size.
+        let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+        (n > 0).then(|| super::basename(&String::from_utf8_lossy(&buf[..n as usize])))
+    }
+
+    #[allow(deprecated)] // libc points to another crate for these two fields.
+    fn tick_ms() -> f64 {
+        static TICK: OnceLock<f64> = OnceLock::new();
+        *TICK.get_or_init(|| {
+            let mut base = libc::mach_timebase_info { numer: 1, denom: 1 };
+            // SAFETY: base is valid writable storage.
+            unsafe {
+                libc::mach_timebase_info(&mut base);
+            }
+            base.numer as f64 / base.denom.max(1) as f64 / 1e6
+        })
+    }
+
+    pub fn cpu_ms(pid: i32) -> Option<f64> {
+        let mut usage = MaybeUninit::<libc::rusage_info_v2>::zeroed();
+        // SAFETY: the buffer has the layout requested by RUSAGE_INFO_V2.
+        let result =
+            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) };
+        if result != 0 {
+            return None;
+        }
+        // SAFETY: zeroed storage, filled by the successful call.
+        let u = unsafe { usage.assume_init() };
+        let ticks =
+            u.ri_user_time + u.ri_system_time + u.ri_child_user_time + u.ri_child_system_time;
+        Some(ticks as f64 * tick_ms())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod sys {
+    use std::fs;
+
+    pub fn children(pid: i32) -> Vec<i32> {
+        let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
+            return vec![];
+        };
+        tasks
+            .flatten()
+            .filter_map(|t| fs::read_to_string(t.path().join("children")).ok())
+            .flat_map(|s| {
+                s.split_whitespace()
+                    .filter_map(|p| p.parse().ok())
+                    .collect::<Vec<i32>>()
+            })
+            .collect()
+    }
+
+    pub fn name(pid: i32) -> Option<String> {
+        fs::read_link(format!("/proc/{pid}/exe"))
+            .ok()
+            .map(|p| super::basename(&p.to_string_lossy()))
+            .or_else(|| {
+                fs::read_to_string(format!("/proc/{pid}/comm"))
+                    .ok()
+                    .map(|s| s.trim().to_owned())
+            })
+    }
+
+    pub fn cpu_ms(pid: i32) -> Option<f64> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // The second field may contain spaces and parentheses.
+        let rest = &stat[stat.rfind(')')? + 1..];
+        let ticks: u64 = rest
+            .split_whitespace()
+            .skip(11)
+            .take(4)
+            .filter_map(|v| v.parse::<u64>().ok())
+            .sum();
+        // SAFETY: sysconf has no preconditions.
+        let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        (hz > 0).then_some(ticks as f64 * 1000. / hz as f64)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+mod sys {
+    pub fn children(_: i32) -> Vec<i32> {
+        vec![]
+    }
+    pub fn name(_: i32) -> Option<String> {
+        None
+    }
+    pub fn cpu_ms(_: i32) -> Option<f64> {
+        None
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sees_a_child_and_agrees_with_getrusage() {
+        let me = std::process::id() as i32;
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        let family = family(me);
+        assert!(family.contains(&(child.id() as i32, 1)), "{:?}", family);
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(120);
+        while std::time::Instant::now() < end {
+            std::hint::black_box(0u64);
+        }
+        // SAFETY: usage is writable storage of the requested type.
+        let expected = unsafe {
+            let mut u = std::mem::zeroed::<libc::rusage>();
+            libc::getrusage(libc::RUSAGE_SELF, &mut u);
+            (u.ru_utime.tv_sec + u.ru_stime.tv_sec) as f64 * 1000.
+                + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) as f64 / 1000.
+        };
+        let own = sys::cpu_ms(me).unwrap();
+        // Catches a wrong clock unit (a factor of 41 on Apple Silicon).
+        assert!(
+            own > expected * 0.5 - 20. && own < expected * 2. + 100.,
+            "{} vs {}",
+            own,
+            expected
+        );
+    }
+}

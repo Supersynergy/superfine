@@ -16,12 +16,21 @@ const MAX_PROCESSES: usize = 4096;
 /// The root and every living descendant as (pid, depth), parents first.
 pub(super) fn family(root: i32) -> Vec<(i32, usize)> {
     let mut all = vec![(root, 0)];
+    let mut seen_large = std::collections::HashSet::new();
     let mut next = 0;
     while next < all.len() && all.len() < MAX_PROCESSES {
         let (pid, depth) = all[next];
         next += 1;
         for child in sys::children(pid) {
-            if all.iter().all(|(known, _)| *known != child) {
+            let duplicate = if all.len() < 32 {
+                all.iter().any(|(known, _)| *known == child)
+            } else {
+                if seen_large.is_empty() {
+                    seen_large.extend(all.iter().map(|(known, _)| *known));
+                }
+                !seen_large.insert(child)
+            };
+            if !duplicate {
                 all.push((child, depth + 1));
             }
         }
@@ -29,29 +38,35 @@ pub(super) fn family(root: i32) -> Vec<(i32, usize)> {
     all
 }
 
-/// CPU used so far by the family, including children that were already reaped.
-pub(super) fn cpu_ms(root: i32) -> Option<f64> {
-    let own = sys::cpu_ms(root)?;
-    Some(
-        own + family(root)
-            .into_iter()
-            .skip(1)
-            .filter_map(|(pid, _)| sys::cpu_ms(pid))
-            .sum::<f64>(),
-    )
+/// CPU time and disk I/O bytes accumulated so far by the process tree in a single pass.
+pub(super) fn usage(root: i32) -> (Option<f64>, Option<(u64, u64)>) {
+    let (mut cpu, mut io) = sys::usage(root);
+    if cpu.is_none() && io.is_none() {
+        return (None, None);
+    }
+    for (pid, _) in family(root).into_iter().skip(1) {
+        let (child_cpu, child_io) = sys::usage(pid);
+        if let Some(c) = child_cpu {
+            cpu = Some(cpu.unwrap_or(0.) + c);
+        }
+        if let Some((cr, cw)) = child_io {
+            let (r, w) = io.unwrap_or((0, 0));
+            io = Some((r + cr, w + cw));
+        }
+    }
+    (cpu, io)
 }
 
 /// Disk I/O bytes accumulated so far by the process tree (macOS only via rusage_info_v2).
 pub(super) fn io_bytes(root: i32) -> Option<(u64, u64)> {
-    let own = sys::io_bytes(root)?;
-    let (mut r, mut w) = own;
+    let mut io = sys::usage(root).1?;
     for (pid, _) in family(root).into_iter().skip(1) {
-        if let Some((cr, cw)) = sys::io_bytes(pid) {
-            r += cr;
-            w += cw;
+        if let Some((cr, cw)) = sys::usage(pid).1 {
+            io.0 += cr;
+            io.1 += cw;
         }
     }
-    Some((r, w))
+    Some(io)
 }
 
 /// Host CPU model string when exposed by the OS without external processes.
@@ -133,32 +148,22 @@ mod sys {
         })
     }
 
-    pub fn cpu_ms(pid: i32) -> Option<f64> {
-        let mut usage = MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    pub fn usage(pid: i32) -> (Option<f64>, Option<(u64, u64)>) {
+        let mut info = MaybeUninit::<libc::rusage_info_v2>::zeroed();
         // SAFETY: the buffer has the layout requested by RUSAGE_INFO_V2.
         let result =
-            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) };
+            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()) };
         if result != 0 {
-            return None;
+            return (None, None);
         }
         // SAFETY: zeroed storage, filled by the successful call.
-        let u = unsafe { usage.assume_init() };
+        let u = unsafe { info.assume_init() };
         let ticks =
             u.ri_user_time + u.ri_system_time + u.ri_child_user_time + u.ri_child_system_time;
-        Some(ticks as f64 * tick_ms())
-    }
-
-    pub fn io_bytes(pid: i32) -> Option<(u64, u64)> {
-        let mut usage = MaybeUninit::<libc::rusage_info_v2>::zeroed();
-        // SAFETY: the buffer has the layout requested by RUSAGE_INFO_V2.
-        let result =
-            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) };
-        if result != 0 {
-            return None;
-        }
-        // SAFETY: zeroed storage, filled by the successful call.
-        let u = unsafe { usage.assume_init() };
-        Some((u.ri_diskio_bytesread, u.ri_diskio_byteswritten))
+        (
+            Some(ticks as f64 * tick_ms()),
+            Some((u.ri_diskio_bytesread, u.ri_diskio_byteswritten)),
+        )
     }
 
     pub fn cpu_model() -> Option<String> {
@@ -229,7 +234,11 @@ mod sys {
             })
     }
 
-    pub fn cpu_ms(pid: i32) -> Option<f64> {
+    pub fn usage(pid: i32) -> (Option<f64>, Option<(u64, u64)>) {
+        (cpu_ms(pid), io_bytes(pid))
+    }
+
+    fn cpu_ms(pid: i32) -> Option<f64> {
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         // The second field may contain spaces and parentheses.
         let rest = &stat[stat.rfind(')')? + 1..];
@@ -244,7 +253,7 @@ mod sys {
         (hz > 0).then_some(ticks as f64 * 1000. / hz as f64)
     }
 
-    pub fn io_bytes(pid: i32) -> Option<(u64, u64)> {
+    fn io_bytes(pid: i32) -> Option<(u64, u64)> {
         let raw = fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
         let mut r = None;
         let mut w = None;
@@ -278,11 +287,8 @@ mod sys {
     pub fn name(_: i32) -> Option<String> {
         None
     }
-    pub fn cpu_ms(_: i32) -> Option<f64> {
-        None
-    }
-    pub fn io_bytes(_: i32) -> Option<(u64, u64)> {
-        None
+    pub fn usage(_: i32) -> (Option<f64>, Option<(u64, u64)>) {
+        (None, None)
     }
     pub fn cpu_model() -> Option<String> {
         None
@@ -316,7 +322,7 @@ mod tests {
             (u.ru_utime.tv_sec + u.ru_stime.tv_sec) as f64 * 1000.
                 + (u.ru_utime.tv_usec + u.ru_stime.tv_usec) as f64 / 1000.
         };
-        let own = sys::cpu_ms(me).unwrap();
+        let own = sys::usage(me).0.unwrap();
         // Catches a wrong clock unit (a factor of 41 on Apple Silicon).
         assert!(
             own > expected * 0.5 - 20. && own < expected * 2. + 100.,

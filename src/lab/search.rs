@@ -106,15 +106,15 @@ fn parse_params<'a>(
 
 /// An empty value drops an argument that consists of nothing but its slot.
 fn fill(template: &[String], params: &[Param], choice: &[usize]) -> Vec<String> {
+    let slots: Vec<String> = params.iter().map(|p| format!("{{{}}}", p.name)).collect();
     template
         .iter()
         .filter_map(|token| {
-            let mut out = String::new();
+            let mut out = String::with_capacity(token.len());
             let mut rest = token.as_str();
             // One pass, so a value that looks like a slot stays as it is.
             'scan: while !rest.is_empty() {
-                for (p, i) in params.iter().zip(choice) {
-                    let slot = format!("{{{}}}", p.name);
+                for ((slot, p), i) in slots.iter().zip(params).zip(choice) {
                     if let Some(tail) = rest.strip_prefix(slot.as_str()) {
                         out.push_str(&p.values[*i]);
                         rest = tail;

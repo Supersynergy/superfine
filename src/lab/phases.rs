@@ -216,6 +216,7 @@ struct Shared {
     root: i32,
     marks: Arc<Vec<Mark>>,
     until: Option<String>,
+    track_idle: bool,
     seen: Mutex<Seen>,
 }
 
@@ -234,8 +235,7 @@ impl Shared {
         if new.is_empty() {
             return;
         }
-        let cpu_ms = watch::cpu_ms(self.root);
-        let io = watch::io_bytes(self.root);
+        let (cpu_ms, io) = watch::usage(self.root);
         for name in new {
             seen.points.push(Point {
                 phase: (*name).into(),
@@ -302,18 +302,27 @@ const QUERIES: [(&[u8], &[u8]); 6] = [
 ];
 
 fn scan(mut input: impl Read, shared: &Shared, mut terminal: Option<File>, tx: &Sender<Signal>) {
-    let keep = shared
+    let text_marks: Vec<(usize, &[u8], &str)> = shared
         .marks
         .iter()
-        .filter_map(|m| match &m.trigger {
-            Trigger::Text(t) => Some(t.len() - 1),
+        .enumerate()
+        .filter_map(|(i, m)| match &m.trigger {
+            Trigger::Text(t) => Some((i, t.as_slice(), m.name.as_str())),
             Trigger::File(_) => None,
         })
+        .collect();
+    let keep = text_marks
+        .iter()
+        .map(|(_, t, _)| t.len().saturating_sub(1))
         .max()
         .unwrap_or(0);
+    let mut marks_done = vec![false; text_marks.len()];
+    let mut remaining_marks = text_marks.len();
     let mut buf = vec![0u8; 65536];
     let mut window: Vec<u8> = Vec::new();
+    let mut names: Vec<&str> = Vec::new();
     let mut escape = Escape::default();
+    let mut first_output_seen = false;
     let mut text_seen = terminal.is_none();
     loop {
         let n = match input.read(&mut buf) {
@@ -325,19 +334,35 @@ fn scan(mut input: impl Read, shared: &Shared, mut terminal: Option<File>, tx: &
         let at = Instant::now();
         let ms = (at - shared.start).as_secs_f64() * 1000.;
         let chunk = &buf[..n];
-        window.extend_from_slice(chunk);
-        let mut names = vec!["first_output"];
+        names.clear();
+        if !first_output_seen {
+            first_output_seen = true;
+            names.push("first_output");
+        }
         if !text_seen && chunk.iter().any(|b| escape.visible(*b)) {
             text_seen = true;
             names.push("first_text");
         }
-        for m in shared.marks.iter() {
-            if matches!(&m.trigger, Trigger::Text(t) if contains(&window, t)) {
-                names.push(&m.name);
+        if remaining_marks > 0 {
+            window.extend_from_slice(chunk);
+            for (slot, (_, needle, name)) in text_marks.iter().enumerate() {
+                if !marks_done[slot] && contains(&window, needle) {
+                    marks_done[slot] = true;
+                    remaining_marks -= 1;
+                    names.push(name);
+                }
+            }
+            if remaining_marks > 0 {
+                let excess = window.len().saturating_sub(keep);
+                window.drain(..excess);
+            } else {
+                window.clear();
             }
         }
-        shared.hit(&names, ms, tx);
-        {
+        if !names.is_empty() {
+            shared.hit(&names, ms, tx);
+        }
+        if shared.track_idle {
             let mut seen = shared.seen.lock().unwrap_or_else(|e| e.into_inner());
             seen.last_output = Some(seen.last_output.map_or(ms, |old| old.max(ms)));
         }
@@ -348,8 +373,6 @@ fn scan(mut input: impl Read, shared: &Shared, mut terminal: Option<File>, tx: &
                 }
             }
         }
-        let excess = window.len().saturating_sub(keep);
-        window.drain(..excess);
         let _ = tx.send(Signal::Output(at));
     }
     let _ = tx.send(Signal::Eof);
@@ -569,6 +592,7 @@ pub(super) fn observe(argv: &[String], probe: &Probe) -> Result<Trace> {
         root,
         marks: probe.marks.clone(),
         until: probe.until.clone(),
+        track_idle: probe.idle.is_some(),
         seen: Mutex::new(Seen::default()),
     });
     let (tx, rx) = mpsc::channel();
@@ -1017,6 +1041,7 @@ mod tests {
                 required: true,
             }]),
             until: None,
+            track_idle: false,
             seen: Mutex::new(Seen::default()),
         };
         let (tx, _rx) = mpsc::channel();

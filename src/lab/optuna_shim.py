@@ -7,8 +7,6 @@ not provided; Rustuna is experimental and not a complete Optuna replacement.
 
 import sys as _sys
 import types as _types
-from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
-from importlib.metadata import version as _version
 
 import rustuna as _rustuna
 from rustuna import distributions, exceptions, storages, trial, trial_queue
@@ -129,10 +127,18 @@ for _name, _module in {
 }.items():
     _sys.modules[f"{__name__}.{_name}"] = _module
 
-try:
-    __version__ = _version("rustuna")
-except _PackageNotFoundError:
-    __version__ = "unknown"
+def __getattr__(name):
+    if name == "__version__":
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            value = version("rustuna")
+        except PackageNotFoundError:
+            value = "unknown"
+        globals()["__version__"] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "Trial",

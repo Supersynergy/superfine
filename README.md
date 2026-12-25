@@ -1,10 +1,11 @@
 <p align="center">
-  <img src="docs/assets/superfine.png" width="100%" alt="Superfine 3.2 — a stream of light passing through a timing plane">
+  <img src="docs/assets/superfine.png" width="100%" alt="Superfine 3.3 — eight streams of light meet three glass gates, one passes them all">
 </p>
 
 <p align="center"><strong>Benchmark commands and coding agents. Check the answers before calling a winner.</strong></p>
 <p align="center">
   <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.3.1">Download</a> &nbsp;·&nbsp;
+  <a href="docs/examples/README.md">Examples</a> &nbsp;·&nbsp;
   <a href="docs/methods.md">How it works</a> &nbsp;·&nbsp;
   <a href="docs/benchmarks/README.md">Measurements</a> &nbsp;·&nbsp;
   <a href="docs/ranking.md">Search quality</a> &nbsp;·&nbsp;
@@ -31,6 +32,8 @@ Superfine checks stdout once, then alternates the order of the two commands. Eac
 
 Model, prompt, effort, tools: every combination costs time and money to test. `tournament` runs them on your own tasks and knocks out weak ones early. The survivor then has to beat your current setup on tasks it was not chosen on.
 
+![Animated tournament: two setups drop out after two tasks, one after four, lean beats careful on 16 new tasks](docs/assets/tournament.gif)
+
 Try it with a pretend agent, without a model or an account:
 
 ```sh
@@ -39,11 +42,11 @@ superfine tournament docs/examples/tournament/plan.json -o runs.jsonl --objectiv
 ```
 
 - **Fewer runs.** This example takes 56 runs instead of 120. Everything already measured is kept, so you can stop and continue.
-- **No lucky winners.** "Unclear" keeps your current setup. The final uses paired tasks and an exact test, not two averages.
+- **Fewer lucky winners.** "Unclear" keeps your current setup. With eight equally good setups, taking the lowest average switched for no reason in 142 of 200 simulated trials; the tournament never did. In return it misses more real gains. [Numbers and script →](docs/benchmarks/false-winners/README.md)
 - **It can learn.** A command of your choice proposes new setups from the failures, and `--learn` remembers the champion.
 - **Works with results you have.** `superfine import` reads promptfoo exports and Inspect logs.
 
-[Plans, budgets and the learning loop →](docs/ranking.md#tournaments) · [Example for Claude Code →](docs/examples/tournament/claude.plan.json)
+[Seven examples to copy →](docs/examples/README.md) · [Plans, budgets and the learning loop →](docs/ranking.md#tournaments) · [Example for Claude Code →](docs/examples/tournament/claude.plan.json)
 
 ## Twelve inputs, one process
 

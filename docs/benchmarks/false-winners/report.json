@@ -1,0 +1,29 @@
+{
+  "trials": 200,
+  "setups": 8,
+  "tasks": 40,
+  "full_grid": 320,
+  "version": "superfine 3.3.1",
+  "all_equal": {
+    "leaderboard": {
+      "wrong_switch": 142,
+      "right_switch": 0
+    },
+    "tournament": {
+      "wrong_switch": 0,
+      "right_switch": 0,
+      "mean_runs": 76.5
+    }
+  },
+  "one_saves_40_pct": {
+    "leaderboard": {
+      "wrong_switch": 49,
+      "right_switch": 105
+    },
+    "tournament": {
+      "wrong_switch": 1,
+      "right_switch": 50,
+      "mean_runs": 86.2
+    }
+  }
+}

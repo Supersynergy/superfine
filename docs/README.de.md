@@ -1,6 +1,6 @@
 # Superfine 3.3
 
-[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.3.1) · [Messprotokoll](benchmarks/README.md)
+[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.3.1) · [Beispiele](examples/README.md) · [Messprotokoll](benchmarks/README.md)
 
 Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit und zeigt, ob sich die Ergebnisse trotz der Schwankungen unterscheiden. Bei Suchaufgaben legst du fest, welche Treffer enthalten sein müssen.
 
@@ -52,6 +52,10 @@ superfine tournament docs/examples/tournament/plan.json -o runs.jsonl --objectiv
 ```
 
 Das Beispiel nutzt einen nachgestellten Agenten und braucht weder Modell noch Konto. Es kommt mit 56 statt 120 Läufen aus. Nach einem Abbruch macht derselbe Befehl dort weiter, wo er aufgehört hat.
+
+![Animiertes Turnier: Zwei Einstellungen scheiden nach zwei Aufgaben aus, eine nach vier, lean schlägt careful auf 16 neuen Aufgaben](assets/tournament.gif)
+
+Wer acht gleich gute Einstellungen testet und den niedrigsten Durchschnitt nimmt, wechselte in 142 von 200 simulierten Fällen ohne Grund. Das Turnier tat das kein einziges Mal. Dafür übersieht es echte Verbesserungen häufiger. [Zahlen und Skript](benchmarks/false-winners/README.md)
 
 Mit `--learn champion.json` merkt sich Superfine den Sieger und lässt ihn beim nächsten Mal seinen Platz verteidigen. Ein eigener Befehl kann aus den Fehlern neue Einstellungen vorschlagen. Ergebnisse aus promptfoo und Inspect liest `superfine import`. [Alle Felder und Grenzen (Englisch)](ranking.md#tournaments)
 

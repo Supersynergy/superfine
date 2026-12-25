@@ -1,6 +1,9 @@
 # Superfine 3.3.1
 
 - Confirm a `search` winner in half the runs when the result is clear. A planned early look at half the rounds ends the confirmation once the paired change is already `faster` or `slower`; otherwise all rounds run and the final interval is the same as before. The early look only uses the part of the 5% error budget that the final interval leaves unused. The default of 20 rounds needs 20 instead of 40 executions for a clear winner. The report adds `planned_looks`, `alpha_per_look`, `planned_rounds` and `stopped`; `rounds` is the number actually run. See [methods](methods.md).
+- Try seven [examples](examples/README.md) without a model or an account, including a promptfoo import and a CI gate.
+- See how often a tournament crowns the wrong setup in a [simulation you can rerun](benchmarks/false-winners/README.md): 0 of 200 false switches, against 142 for the lowest average. It also shows the cost, more missed improvements.
+- The README has a new banner and an animated tournament.
 
 # Superfine 3.3.0
 

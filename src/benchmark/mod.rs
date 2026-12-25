@@ -61,9 +61,14 @@ impl<'a> Benchmark<'a> {
         output_policy: &CommandOutputPolicy,
         iteration: executor::BenchmarkIteration,
     ) -> Result<Measurement> {
+        // Keep lifecycle command output from overwriting the benchmark's --output file.
+        let intermediate_policy = match output_policy {
+            CommandOutputPolicy::File(_) => &CommandOutputPolicy::Null,
+            other => other,
+        };
         let command = command.clone().with_environment_from(self.command);
         self.executor
-            .run_intermediate_command_and_measure(&command, iteration, output_policy)
+            .run_intermediate_command_and_measure(&command, iteration, intermediate_policy)
             .map_err(|error| {
                 let hint = if cfg!(windows) {
                     "Append ' || exit /b 0' to the command if this failure can be ignored."

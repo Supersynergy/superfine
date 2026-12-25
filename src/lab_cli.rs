@@ -111,6 +111,23 @@ fn lab_commands() -> Vec<Command> {
                 .value_parser(["balanced", "cost", "tokens", "latency", "quality"])
                 .default_value("balanced"),
         )
+        .arg(
+            opt("score-method", "Normalization for the balanced objective")
+                .value_parser(["minmax", "rank"])
+                .default_value("minmax"),
+        )
+        .arg(
+            opt("test", "Paired quality test against the baseline")
+                .value_parser(["sign", "wilcoxon"])
+                .default_value("sign"),
+        )
+        .arg(
+            opt(
+                "max-pass-drop",
+                "Allowed observed quality drop in 0..=1 against the baseline",
+            )
+            .default_value("0"),
+        )
         .arg(opt("min-score", "Minimum mean score in 0..=1"))
         .arg(opt("max-p50-ms", "Median latency ceiling in milliseconds"))
         .arg(opt("max-p95-ms", "p95 latency ceiling in milliseconds"))
@@ -291,6 +308,10 @@ fn lab_commands() -> Vec<Command> {
                     "compressed",
                     "Ask curl to request and decode compressed responses like a browser",
                 ))
+                .arg(flag(
+                    "keep-alive",
+                    "Reuse one curl invocation across requests for keep-alive/HTTP2 timing (single URL, --jobs 1)",
+                ))
                 .arg(opt("noise-pct", "Minimum meaningful relative change in percent").default_value("1")),
         ),
         report(
@@ -393,7 +414,7 @@ fn lab_commands() -> Vec<Command> {
         )),
         cmd(
             "import",
-            "Turn results of promptfoo, Inspect or SynergyCoder into rows for agent-tune",
+            "Turn results of promptfoo, Inspect, Harbor or SynergyCoder into rows for agent-tune",
         )
         .arg(arg("files", "Result files; the format is detected").num_args(1..=64).value_hint(ValueHint::FilePath))
         .arg(flag("list", "Only list configs with their tasks and runs").short('l').conflicts_with("shared"))
@@ -474,6 +495,16 @@ fn lab_commands() -> Vec<Command> {
                     .value_parser(["halving", "optuna", "rustuna"])
                     .default_value("halving"),
                 )
+                .arg(
+                    opt("sampler", "Sampler for rustuna search")
+                        .value_parser(["tpe", "cmaes", "random"])
+                        .default_value("tpe"),
+                )
+                .arg(opt("state", "Locked JSONL checkpoint file to resume search runs").value_hint(ValueHint::FilePath))
+                .arg(flag(
+                    "sequential",
+                    "Use exact anytime-valid e-values during confirmation (stops continuously at alpha=0.05)",
+                ))
                 .arg(opt("goal", "Phase to reach sooner").default_value("exit"))
                 .arg(
                     opt("metric", "Time to minimize; cpu is steadier on a busy host")

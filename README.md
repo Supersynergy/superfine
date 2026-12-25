@@ -4,7 +4,7 @@
 
 <p align="center"><strong>Benchmark commands and coding agents. Check the answers before calling a winner.</strong></p>
 <p align="center">
-  <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.3.1">Download</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.4.0">Download</a> &nbsp;·&nbsp;
   <a href="docs/examples/README.md">Examples</a> &nbsp;·&nbsp;
   <a href="docs/methods.md">How it works</a> &nbsp;·&nbsp;
   <a href="docs/benchmarks/README.md">Measurements</a> &nbsp;·&nbsp;
@@ -17,7 +17,7 @@
 Download a [release archive](https://github.com/Supersynergy/superfine/releases/tag/v3.3.1) or build with Rust 1.97+:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.3.1 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.4.0 superfine
 ```
 
 Compare a direct executable with the same operation through a shell on macOS or Linux:

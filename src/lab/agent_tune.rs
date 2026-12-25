@@ -7,7 +7,9 @@
 //! same. An unknown cost stays unknown; other missing or non-finite values fail
 //! validation instead of silently distorting rankings.
 use super::{
-    agent_compare::{compare, known, Amortization, Comparison, Figure, Point},
+    agent_compare::{
+        compare_with, known, Amortization, CompareOpts, Comparison, Figure, Point, QualityTest,
+    },
     emit, number, read_input, required_number,
     stats::median,
     text,
@@ -76,6 +78,12 @@ pub(super) struct ConfigSummary {
     flaky_tasks: usize,
     pub pass_rate: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pass_k: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pass_at_k: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pass_pow_k: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     mean_score: Option<f64>,
     p50_ms: f64,
     p95_ms: f64,
@@ -134,6 +142,31 @@ impl Objective {
             Self::Quality => "quality",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ScoreMethod {
+    #[default]
+    Minmax,
+    Rank,
+}
+
+impl ScoreMethod {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "minmax" => Ok(Self::Minmax),
+            "rank" => Ok(Self::Rank),
+            _ => bail!("invalid --score-method '{raw}'; expected minmax|rank"),
+        }
+    }
+}
+
+/// Unbiased C(c, k) / C(n, k) for pass^k, and 1 - C(n - c, k) / C(n, k) for pass@k.
+fn comb_ratio(num: usize, den: usize, k: usize) -> f64 {
+    if num < k {
+        return 0.0;
+    }
+    (0..k).fold(1.0, |acc, i| acc * (num - i) as f64 / (den - i) as f64)
 }
 
 #[derive(Debug, Clone)]
@@ -344,6 +377,23 @@ fn summarize(
         .all(|r| r.requests.is_some())
         .then(|| pass_sum(|r| r.requests.unwrap_or(0) as f64).round() as u64);
 
+    let min_repeats = by_task.iter().map(|t| t.rows.len()).min().unwrap_or(0);
+    let pass_k = (min_repeats >= 2).then_some(min_repeats);
+    let pass_pow_k = pass_k.map(|k| {
+        by_task
+            .iter()
+            .map(|t| comb_ratio(t.passed(), t.rows.len(), k))
+            .sum::<f64>()
+            / tasks as f64
+    });
+    let pass_at_k = pass_k.map(|k| {
+        by_task
+            .iter()
+            .map(|t| 1.0 - comb_ratio(t.rows.len() - t.passed(), t.rows.len(), k))
+            .sum::<f64>()
+            / tasks as f64
+    });
+
     let mut summary = ConfigSummary {
         config: config.to_string(),
         model: rows[0].model.clone(),
@@ -356,6 +406,9 @@ fn summarize(
             .filter(|t| (1..t.rows.len()).contains(&t.passed()))
             .count(),
         pass_rate: points.iter().map(|p| p.pass).sum::<f64>() / tasks as f64,
+        pass_k,
+        pass_at_k,
+        pass_pow_k,
         mean_score: known_sum(|p| p.score).map(|v| v / tasks as f64),
         p50_ms: median(&times),
         p95_ms: tail_ms(&by_task, 95),
@@ -383,10 +436,11 @@ fn summarize(
     Ok(summary)
 }
 
-pub(super) fn grouped(
+pub(super) fn grouped_with(
     rows: &[&Observation],
     constraints: &Constraints,
     objective: Objective,
+    score_method: ScoreMethod,
 ) -> Result<Vec<ConfigSummary>> {
     let mut by_cfg: BTreeMap<&str, Vec<&Observation>> = BTreeMap::new();
     let mut seen = HashSet::new();
@@ -417,7 +471,7 @@ pub(super) fn grouped(
         );
         out.push(summarize(cfg, &group, constraints, objective)?);
     }
-    mark_pareto_and_score(&mut out, objective);
+    mark_pareto_and_score(&mut out, objective, score_method);
     Ok(out)
 }
 
@@ -445,7 +499,30 @@ fn norm(val: f64, lo: f64, hi: f64) -> f64 {
     }
 }
 
-fn mark_pareto_and_score(items: &mut [ConfigSummary], objective: Objective) {
+fn fractional_ranks(values: &[f64]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|&a, &b| values[a].total_cmp(&values[b]));
+    let mut ranks = vec![0.0; values.len()];
+    let mut i = 0;
+    while i < order.len() {
+        let mut j = i + 1;
+        while j < order.len() && (values[order[j]] - values[order[i]]).abs() <= 1e-12 {
+            j += 1;
+        }
+        let avg = (i + j - 1) as f64 * 0.5 / (values.len().saturating_sub(1)).max(1) as f64;
+        for &idx in &order[i..j] {
+            ranks[idx] = avg;
+        }
+        i = j;
+    }
+    ranks
+}
+
+fn mark_pareto_and_score(
+    items: &mut [ConfigSummary],
+    objective: Objective,
+    score_method: ScoreMethod,
+) {
     let eligible_indices: Vec<usize> = items
         .iter()
         .enumerate()
@@ -486,20 +563,52 @@ fn mark_pareto_and_score(items: &mut [ConfigSummary], objective: Objective) {
     let (c_lo, c_hi) = min_max(|s| s.mean_cost_usd.unwrap_or(0.));
     let (t_lo, t_hi) = min_max(|s| s.mean_tokens.unwrap_or(0.));
     let (l_lo, l_hi) = min_max(|s| s.p50_ms);
+    let c_ranks = with_cost.then(|| {
+        fractional_ranks(
+            &eligible_indices
+                .iter()
+                .map(|&i| items[i].mean_cost_usd.unwrap_or(0.))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let t_ranks = with_tokens.then(|| {
+        fractional_ranks(
+            &eligible_indices
+                .iter()
+                .map(|&i| items[i].mean_tokens.unwrap_or(0.))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let l_ranks = fractional_ranks(
+        &eligible_indices
+            .iter()
+            .map(|&i| items[i].p50_ms)
+            .collect::<Vec<_>>(),
+    );
 
-    for &i in &eligible_indices {
+    for (pos, &i) in eligible_indices.iter().enumerate() {
         let s = &mut items[i];
         let val = match objective {
-            Objective::Balanced => {
-                let cost = s.mean_cost_usd.filter(|_| with_cost);
-                let tokens = s.mean_tokens.filter(|_| with_tokens);
-                let known = [
-                    cost.map(|v| norm(v, c_lo, c_hi)),
-                    tokens.map(|v| norm(v, t_lo, t_hi)),
-                    Some(norm(s.p50_ms, l_lo, l_hi)),
-                ];
-                known.iter().flatten().sum::<f64>() / known.iter().flatten().count() as f64
-            }
+            Objective::Balanced => match score_method {
+                ScoreMethod::Minmax => {
+                    let cost = s.mean_cost_usd.filter(|_| with_cost);
+                    let tokens = s.mean_tokens.filter(|_| with_tokens);
+                    let known = [
+                        cost.map(|v| norm(v, c_lo, c_hi)),
+                        tokens.map(|v| norm(v, t_lo, t_hi)),
+                        Some(norm(s.p50_ms, l_lo, l_hi)),
+                    ];
+                    known.iter().flatten().sum::<f64>() / known.iter().flatten().count() as f64
+                }
+                ScoreMethod::Rank => {
+                    let known = [
+                        c_ranks.as_ref().map(|r| r[pos]),
+                        t_ranks.as_ref().map(|r| r[pos]),
+                        Some(l_ranks[pos]),
+                    ];
+                    known.iter().flatten().sum::<f64>() / known.iter().flatten().count() as f64
+                }
+            },
             Objective::Cost => s.mean_cost_usd.unwrap_or(f64::INFINITY),
             Objective::Tokens => s.mean_tokens.unwrap_or(f64::INFINITY),
             Objective::Latency => s.p50_ms,
@@ -550,9 +659,13 @@ pub(super) fn format_table(rows: &[ConfigSummary]) -> Result<String> {
         s.push_str("Repeated runs are averaged per task; totals describe one pass.\n");
     }
     for r in rows.iter().filter(|r| r.flaky_tasks > 0) {
+        let consistency = match (r.pass_k, r.pass_pow_k, r.pass_at_k) {
+            (Some(k), Some(pow), Some(at)) => format!(" (pass^{k}={pow:.2}, pass@{k}={at:.2})"),
+            _ => String::new(),
+        };
         writeln!(
             s,
-            "{}: {} of {} tasks passed only sometimes",
+            "{}: {} of {} tasks passed only sometimes{consistency}",
             r.config, r.flaky_tasks, r.tasks
         )?;
     }
@@ -582,6 +695,8 @@ pub(super) struct Baseline<'a> {
     pub tuning_cost_usd: Option<f64>,
     /// Chance of a false verdict, shared by everything the comparison reports.
     pub alpha: f64,
+    pub test: QualityTest,
+    pub max_pass_drop: f64,
 }
 
 pub(super) fn points(rows: &[&Observation], config: &str) -> Vec<Point> {
@@ -595,11 +710,28 @@ pub(super) fn points(rows: &[&Observation], config: &str) -> Vec<Point> {
     tasks.iter().map(Task::point).collect()
 }
 
+#[cfg(test)]
 pub(super) fn run_eval(
     observations: &[Observation],
     constraints: &Constraints,
     objective: Objective,
     baseline: Option<Baseline>,
+) -> Result<Decision> {
+    run_eval_with(
+        observations,
+        constraints,
+        objective,
+        baseline,
+        ScoreMethod::Minmax,
+    )
+}
+
+pub(super) fn run_eval_with(
+    observations: &[Observation],
+    constraints: &Constraints,
+    objective: Objective,
+    baseline: Option<Baseline>,
+    score_method: ScoreMethod,
 ) -> Result<Decision> {
     let mut train_rows = Vec::new();
     let mut holdout_rows = Vec::new();
@@ -635,7 +767,7 @@ pub(super) fn run_eval(
         "holdout overlaps training task_id"
     );
 
-    let train = grouped(&train_rows, constraints, objective)?;
+    let train = grouped_with(&train_rows, constraints, objective, score_method)?;
     // Equal scores are possible for a single objective. The front excludes a
     // config that another one beats on the remaining measurements.
     let selected = train
@@ -657,7 +789,7 @@ pub(super) fn run_eval(
 
     // Only the training pick is looked up here, so a failed holdout cannot
     // promote the runner-up.
-    let holdout = grouped(&holdout_rows, constraints, objective)?
+    let holdout = grouped_with(&holdout_rows, constraints, objective, score_method)?
         .into_iter()
         .find(|s| Some(&s.config) == selected.as_ref());
     let mut comparison = None;
@@ -677,12 +809,16 @@ pub(super) fn run_eval(
             );
             let old = points(&holdout_rows, b.config);
             let new = points(&holdout_rows, &pick.config);
-            let result = compare(
+            let result = compare_with(
                 (b.config, &old),
                 (&pick.config, &new),
                 objective.as_str(),
-                b.noise_pct,
-                b.alpha,
+                CompareOpts {
+                    noise: b.noise_pct,
+                    family_alpha: b.alpha,
+                    test: b.test,
+                    max_pass_drop: b.max_pass_drop,
+                },
             );
             if let Some(spent) = b.tuning_cost_usd {
                 amortization = Some(
@@ -710,6 +846,9 @@ pub(super) fn run_eval(
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let raw = read_input(text(args, "file"))?;
     let objective = Objective::parse(text(args, "objective"))?;
+    let score_method = ScoreMethod::parse(text(args, "score-method"))?;
+    let test = QualityTest::parse(text(args, "test"))?;
+    let max_pass_drop = required_number(args, "max-pass-drop", 1.0)?;
     let constraints = Constraints::from_args(args, required_number(args, "min-pass-rate", 1.0)?)?;
     let baseline = match args.get_one::<String>("baseline") {
         Some(config) => Some(Baseline {
@@ -717,6 +856,8 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             noise_pct: required_number(args, "noise-pct", 100.0)?,
             tuning_cost_usd: number(args, "tuning-cost-usd", f64::MAX)?,
             alpha: 0.05,
+            test,
+            max_pass_drop,
         }),
         None => None,
     };
@@ -737,7 +878,13 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         comparison,
         amortization,
         accepted,
-    } = run_eval(&observations, &constraints, objective, baseline)?;
+    } = run_eval_with(
+        &observations,
+        &constraints,
+        objective,
+        baseline,
+        score_method,
+    )?;
     let mut message = format_table(&train)?;
     writeln!(
         message,
@@ -936,6 +1083,8 @@ mod tests {
         noise_pct: 1.0,
         tuning_cost_usd: None,
         alpha: 0.05,
+        test: QualityTest::Sign,
+        max_pass_drop: 0.0,
     });
 
     // `n` holdout tasks per config, one training task, cost relative to the baseline.

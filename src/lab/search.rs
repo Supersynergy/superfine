@@ -2,19 +2,23 @@
 //! successive halving or by Rustuna; every value is a paired change against the
 //! baseline, and the winner has to repeat its gain in fresh rounds.
 use super::{
-    capture, emit, engines, integer,
+    capture, emit, engines,
+    import::fingerprint,
+    integer,
     phases::{load, load_note, observe, Probe},
     race::order,
     required_number,
-    stats::{describe, median, spent, verdict},
-    text, words,
+    stats::{describe, median, sequential_verdict, spent, verdict},
+    text, watch, words,
 };
 use anyhow::{bail, ensure, Context, Result};
 use clap::ArgMatches;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 const MAX_GRID: usize = 256;
@@ -35,6 +39,33 @@ fn confirm_plan(rounds: usize) -> Vec<(usize, f64)> {
 struct Param {
     name: String,
     values: Vec<String>,
+    kind: &'static str,
+}
+
+fn infer_kind(values: &[String]) -> &'static str {
+    if values.iter().any(|v| v.is_empty()) {
+        return "categorical";
+    }
+    let ints: Option<Vec<i64>> = values.iter().map(|v| v.parse::<i64>().ok()).collect();
+    if let Some(nums) = ints {
+        let asc = nums.windows(2).all(|w| w[0] < w[1]);
+        let desc = nums.windows(2).all(|w| w[0] > w[1]);
+        if asc || desc {
+            return "int";
+        }
+    }
+    let floats: Option<Vec<f64>> = values
+        .iter()
+        .map(|v| v.parse::<f64>().ok().filter(|x| x.is_finite()))
+        .collect();
+    if let Some(nums) = floats {
+        let asc = nums.windows(2).all(|w| w[0] < w[1]);
+        let desc = nums.windows(2).all(|w| w[0] > w[1]);
+        if asc || desc {
+            return "ordinal";
+        }
+    }
+    "categorical"
 }
 
 type Choice = Vec<usize>;
@@ -62,9 +93,11 @@ fn parse_params<'a>(
             template.iter().any(|t| t.contains(&slot)),
             "the command does not use {slot}"
         );
+        let kind = infer_kind(&values);
         params.push(Param {
             name: name.into(),
             values,
+            kind,
         });
     }
     ensure!(!params.is_empty(), "expected at least one --param");
@@ -132,6 +165,92 @@ fn percent(log_ratio: f64) -> f64 {
     100. * (log_ratio.exp() - 1.)
 }
 
+#[derive(Serialize, Deserialize)]
+struct StateHeader {
+    schema: String,
+    key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StateRow {
+    choice: Choice,
+    ratios: Option<Vec<f64>>,
+}
+
+struct StateLog {
+    file: File,
+}
+
+type StateEntries = BTreeMap<Choice, Option<Vec<f64>>>;
+
+impl StateLog {
+    fn open(path: &str, key: &str) -> Result<(Self, StateEntries)> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+            .with_context(|| format!("cannot open state file {path}"))?;
+        ensure!(file.metadata()?.is_file(), "--state must be a regular file");
+        file.try_lock()
+            .context("another search holds this state file")?;
+        let mut cached = BTreeMap::new();
+        let len = file.metadata()?.len();
+        if len == 0 {
+            let header = StateHeader {
+                schema: "superfine/search-state/1".into(),
+                key: key.into(),
+            };
+            let mut line = serde_json::to_vec(&header)?;
+            line.push(b'\n');
+            file.write_all(&line)?;
+            file.sync_data()?;
+            return Ok((Self { file }, cached));
+        }
+        let mut reader = BufReader::new(&mut file);
+        let mut buf = Vec::new();
+        let n = reader.read_until(b'\n', &mut buf)?;
+        ensure!(n > 0 && buf.ends_with(b"\n"), "invalid search state header");
+        let header: StateHeader =
+            serde_json::from_slice(&buf).context("corrupt search state header")?;
+        ensure!(
+            header.schema == "superfine/search-state/1" && header.key == key,
+            "search state key changed; choose another --state file"
+        );
+        let mut offset = n as u64;
+        loop {
+            buf.clear();
+            let read = reader.read_until(b'\n', &mut buf)?;
+            if read == 0 {
+                break;
+            }
+            if !buf.ends_with(b"\n") {
+                reader.get_mut().set_len(offset)?;
+                break;
+            }
+            let row: StateRow =
+                serde_json::from_slice(&buf).context("corrupt search state record")?;
+            cached.insert(row.choice, row.ratios);
+            offset += read as u64;
+        }
+        drop(reader);
+        file.seek(SeekFrom::Start(offset))?;
+        Ok((Self { file }, cached))
+    }
+
+    fn record(&mut self, choice: &Choice, ratios: &Option<Vec<f64>>) -> Result<()> {
+        let mut line = serde_json::to_vec(&StateRow {
+            choice: choice.clone(),
+            ratios: ratios.clone(),
+        })?;
+        line.push(b'\n');
+        self.file.write_all(&line)?;
+        self.file.sync_data()?;
+        Ok(())
+    }
+}
+
 struct Bench<'a> {
     template: Vec<String>,
     params: &'a [Param],
@@ -142,6 +261,8 @@ struct Bench<'a> {
     /// Log ratios to the baseline of the same round; None marks a rejected choice.
     ratios: BTreeMap<Choice, Option<Vec<f64>>>,
     executions: usize,
+    reused: usize,
+    state: Option<StateLog>,
 }
 
 impl Bench<'_> {
@@ -176,27 +297,79 @@ impl Bench<'_> {
             None => true,
         };
         self.ratios.insert(choice.clone(), fits.then(Vec::new));
+        if !fits {
+            if let Some(log) = &mut self.state {
+                let _ = log.record(choice, &None);
+            }
+        }
         fits
     }
 
     /// Rounds of baseline and candidates in balanced order. A failing candidate is
     /// rejected; a failing baseline ends the search.
     fn rounds(&mut self, base: &Choice, choices: &[Choice], rounds: usize) -> Result<()> {
-        for round in 0..rounds {
-            let mut values = vec![None; choices.len() + 1];
-            for slot in order(choices.len() + 1, round) {
+        let mut pending = Vec::new();
+        for c in choices {
+            let have = self
+                .ratios
+                .get(c)
+                .and_then(|v| v.as_ref())
+                .map_or(0, Vec::len);
+            if have < rounds && self.ratios.get(c).is_some_and(Option::is_some) {
+                pending.push(c.clone());
+            } else if have >= rounds {
+                self.reused += 1;
+            }
+        }
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let need = pending
+            .iter()
+            .map(|c| {
+                let have = self
+                    .ratios
+                    .get(c)
+                    .and_then(|v| v.as_ref())
+                    .map_or(0, Vec::len);
+                rounds.saturating_sub(have)
+            })
+            .max()
+            .unwrap_or(0);
+        for round in 0..need {
+            let mut values = vec![None; pending.len() + 1];
+            for slot in order(pending.len() + 1, round) {
                 if slot == 0 {
                     values[0] = Some(self.once(base).context("the baseline failed")?);
-                } else if self.ratios[&choices[slot - 1]].is_some() {
-                    values[slot] = self.once(&choices[slot - 1]).ok();
+                } else {
+                    let c = &pending[slot - 1];
+                    let have = self
+                        .ratios
+                        .get(c)
+                        .and_then(|v| v.as_ref())
+                        .map_or(0, Vec::len);
+                    if self.ratios[c].is_some() && have < rounds {
+                        values[slot] = self.once(c).ok();
+                    }
                 }
             }
             let reference = values[0].context("missing baseline")?;
-            for (choice, value) in choices.iter().zip(&values[1..]) {
+            for (choice, value) in pending.iter().zip(&values[1..]) {
                 let entry = self.ratios.get_mut(choice).context("unknown candidate")?;
+                let have = entry.as_ref().map_or(rounds, Vec::len);
+                if have >= rounds {
+                    continue;
+                }
                 match (entry.as_mut(), value) {
                     (Some(list), Some(v)) => list.push((v / reference).ln()),
                     _ => *entry = None,
+                }
+            }
+        }
+        if let Some(log) = &mut self.state {
+            for choice in &pending {
+                if let Some(val) = self.ratios.get(choice) {
+                    log.record(choice, val)?;
                 }
             }
         }
@@ -296,7 +469,7 @@ struct Rustuna {
 }
 
 impl Rustuna {
-    fn start(params: &[Param], seed: u64) -> Result<Self> {
+    fn start(params: &[Param], seed: u64, sampler: &str) -> Result<Self> {
         let python = engines::ready_python("rustuna")?;
         let mut child = Command::new(python)
             .args(["-I", "-c", include_str!("rustuna_worker.py")])
@@ -311,8 +484,15 @@ impl Rustuna {
             input,
             output,
         };
-        let sizes: Vec<_> = params.iter().map(|p| (&p.name, p.values.len())).collect();
-        writeln!(engine.input, "{}", json!({"seed":seed,"params":sizes}))?;
+        let sizes: Vec<_> = params
+            .iter()
+            .map(|p| (&p.name, p.values.len(), p.kind))
+            .collect();
+        writeln!(
+            engine.input,
+            "{}",
+            json!({"seed":seed,"sampler":sampler,"params":sizes})
+        )?;
         Ok(engine)
     }
 
@@ -338,11 +518,31 @@ fn ask_rustuna(
     runs: usize,
     trials: usize,
     seed: u64,
+    sampler: &str,
     log: &mut String,
-) -> Result<Found> {
-    let mut engine = Rustuna::start(bench.params, seed)?;
-    let mut best = f64::INFINITY;
-    for trial in 1..=trials {
+) -> Result<(Option<Choice>, Option<Value>, Option<String>)> {
+    let mut engine = Rustuna::start(bench.params, seed, sampler)?;
+    // Replay previously checkpointed evaluations so resumed studies keep their history.
+    let replayed: Vec<(Choice, Option<f64>)> = bench
+        .ratios
+        .keys()
+        .cloned()
+        .map(|c| {
+            let v = bench.value(&c);
+            (c, v)
+        })
+        .collect();
+    for (choice, value) in replayed {
+        engine.send(json!({"op":"replay","choice":choice,"value":value}))?;
+    }
+    let mut best = bench
+        .best()
+        .and_then(|c| bench.value(&c))
+        .unwrap_or(f64::INFINITY);
+    let max_dups = (bench.params.len() * 8).max(16);
+    let mut dups = 0usize;
+    let mut new_trials = 0usize;
+    while new_trials < trials {
         let answer = engine.send(json!({"op":"ask"}))?;
         let choice = bench
             .params
@@ -353,6 +553,7 @@ fn ask_rustuna(
                 Ok(i)
             })
             .collect::<Result<Choice>>()?;
+        let already = choice == *base || bench.ratios.contains_key(&choice);
         let value = if choice == *base {
             Some(0.)
         } else {
@@ -361,19 +562,35 @@ fn ask_rustuna(
             }
             bench.value(&choice)
         };
+        if already {
+            dups += 1;
+            engine.send(json!({"op":"tell","value":value}))?;
+            if dups >= max_dups {
+                break;
+            }
+            continue;
+        }
+        dups = 0;
+        new_trials += 1;
         if let Some(v) = value.filter(|v| *v < best) {
             best = v;
             writeln!(
                 log,
-                "  trial {trial:>3}  ·  {:+6.1}%  {}",
+                "  trial {new_trials:>3}  ·  {:+6.1}%  {}",
                 percent(v),
                 readable(bench.params, &choice)
             )?;
         }
         engine.send(json!({"op":"tell","value":value}))?;
     }
-    let importance = engine.send(json!({"op":"importance"}))?;
-    Ok((bench.best(), Some(importance)))
+    let raw_importance = engine.send(json!({"op":"importance"}))?;
+    let imp_error = raw_importance["error"].as_str().map(str::to_owned);
+    let importance = if raw_importance.get("values").is_some() {
+        raw_importance["values"].clone()
+    } else {
+        raw_importance
+    };
+    Ok((bench.best(), Some(importance), imp_error))
 }
 
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
@@ -399,11 +616,33 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     } else {
         requested_engine
     };
+    let sampler = text(args, "sampler");
+    let sequential = args.get_flag("sequential");
+    let seed = *args.get_one::<u64>("seed").unwrap_or(&0);
     let runs = integer(args, "runs");
     let confirm = integer(args, "confirm");
     let noise = required_number(args, "noise-pct", 100.)?;
     let base: Choice = vec![0; params.len()];
     let host = load();
+    let check_flag = args.get_flag("check");
+    let (state, cached) = match args.get_one::<String>("state") {
+        Some(path) => {
+            let key_bytes = serde_json::to_vec(&json!({
+                "template": template,
+                "params": params.iter().map(|p| (&p.name, &p.values)).collect::<Vec<_>>(),
+                "goal": goal,
+                "cpu": cpu,
+                "check": check_flag,
+                "engine": engine,
+                "sampler": sampler,
+                "seed": seed,
+            }))?;
+            let key = format!("{:016x}", fingerprint(&[&key_bytes]));
+            let (log, cached) = StateLog::open(path, &key)?;
+            (Some(log), cached)
+        }
+        None => (None, BTreeMap::new()),
+    };
     let mut bench = Bench {
         template,
         params: &params,
@@ -411,33 +650,47 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         goal,
         cpu,
         expected: None,
-        ratios: BTreeMap::new(),
+        ratios: cached,
         executions: 0,
+        reused: 0,
+        state,
     };
-    if args.get_flag("check") {
+    if check_flag {
         bench.executions += 1;
         bench.expected = Some(capture(&bench.argv(&base)).context("the baseline failed")?);
     }
     let mut message = format!(
-        "baseline: {}\ngoal: {goal}, {} time  ·  engine: {engine}\n{}\n",
+        "baseline: {}\ngoal: {goal}, {} time  ·  engine: {engine}{}\n{}\n",
         readable(&params, &base),
         if cpu { "CPU" } else { "wall" },
+        if engine == "rustuna" {
+            format!(" ({sampler})")
+        } else {
+            String::new()
+        },
         load_note(host)
     );
+    let mut importance_error = None;
     let (found, insight) = match engine {
         "halving" => halve(&mut bench, &base, runs, &mut message)?,
-        "rustuna" => ask_rustuna(
-            &mut bench,
-            &base,
-            runs,
-            integer(args, "trials"),
-            *args.get_one::<u64>("seed").unwrap_or(&0),
-            &mut message,
-        )?,
+        "rustuna" => {
+            let (f, imp, err) = ask_rustuna(
+                &mut bench,
+                &base,
+                runs,
+                integer(args, "trials"),
+                seed,
+                sampler,
+                &mut message,
+            )?;
+            importance_error = err;
+            (f, imp)
+        }
         _ => bail!("unknown engine"),
     };
     let winner = found.filter(|c| bench.value(c).is_some_and(|v| v < 0.));
     let mut proof = None;
+    let mut seq_e_value: Option<f64> = None;
     let plan = confirm_plan(confirm);
     if let Some(choice) = &winner {
         // Fresh rounds: the search picked this value because it looked good.
@@ -451,13 +704,21 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                     .context("confirmation failed")?;
             }
             values.push(pair);
+            let deltas: Vec<f64> = values.iter().map(|[a, b]| 100. * (b / a - 1.)).collect();
+            if sequential {
+                let (decision, e_val) = sequential_verdict(&deltas, noise, 0.05);
+                if values.len() == confirm || matches!(decision, "faster" | "slower") {
+                    seq_e_value = Some(e_val);
+                    let change = describe(deltas, 0.05);
+                    result = Some((change, decision));
+                    break;
+                }
+                continue;
+            }
             let Some(&(_, alpha)) = plan.iter().find(|(at, _)| *at == values.len()) else {
                 continue;
             };
-            let change = describe(
-                values.iter().map(|[a, b]| 100. * (b / a - 1.)).collect(),
-                alpha,
-            );
+            let change = describe(deltas, alpha);
             let decision = verdict(change.median_ci, noise);
             // A clear result at the early look needs no further rounds.
             if values.len() == confirm || matches!(decision, "faster" | "slower") {
@@ -534,18 +795,28 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     emit(
         args,
         "search",
-        json!({"engine":engine,"goal":goal,"metric":if cpu {"cpu"} else {"wall"},
+        json!({"engine":engine,"sampler":if engine == "rustuna" { Some(sampler) } else { None },
+        "goal":goal,"metric":if cpu {"cpu"} else {"wall"},
         "baseline":label(&params, &base),"candidates":tried,"rejected":rejected,
-        "executions":bench.executions,"noise_pct":noise,
+        "executions":bench.executions,"reused":bench.reused,"noise_pct":noise,
         "load":host.map(|(l, cpus)| json!({"one_minute":l,"cpus":cpus})),
+        "host":json!({
+            "cpu_model": watch::cpu_model(),
+            "cpus": host.map(|(_, c)| c),
+            "one_minute": host.map(|(l, _)| l),
+        }),
         "effects":insight.as_ref().filter(|_| engine == "halving"),
         "importance":insight.as_ref().filter(|_| engine == "rustuna"),
+        "importance_error":importance_error,
         "winner":winner.as_ref().map(|c| label(&params, c)),
         "winner_command":winner.as_ref().filter(|_| accepted).map(|c| bench.argv(c)),
         "confirmation":proof.map(|(old, new, change, decision)| json!({"rounds":confirmed,
+            "method":if sequential { "e-value" } else { "fixed-early-look" },
+            "e_value":seq_e_value,
+            "e_threshold":sequential.then_some(40.0),
             "planned_rounds":confirm,
-            "planned_looks":plan.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
-            "alpha_per_look":plan.iter().map(|(_, alpha)| *alpha).collect::<Vec<_>>(),
+            "planned_looks":if sequential { (1..=confirm).collect::<Vec<_>>() } else { plan.iter().map(|(at, _)| *at).collect::<Vec<_>>() },
+            "alpha_per_look":if sequential { vec![0.05; confirm] } else { plan.iter().map(|(_, alpha)| *alpha).collect::<Vec<_>>() },
             "stopped":if confirmed < confirm { "early" } else { "planned" },
             "baseline_ms":old,"winner_ms":new,"change_pct":change,"verdict":decision})),
         "accepted":accepted}),
@@ -602,6 +873,10 @@ mod tests {
             strings(&["env", "A=x", "tool", "--fast", "{other}"])
         );
         assert_eq!(grid(&params).len(), 4);
+        assert_eq!(infer_kind(&strings(&["1", "2", "4", "8"])), "int");
+        assert_eq!(infer_kind(&strings(&["0.1", "0.5", "1.0"])), "ordinal");
+        assert_eq!(infer_kind(&strings(&["4", "1", "8"])), "categorical");
+        assert_eq!(infer_kind(&strings(&["", "--no-mmap"])), "categorical");
         for bad in [&["a=1"][..], &["a=1,1"], &["zz=1,2"], &["a=1,2", "a=3,4"]] {
             assert!(parse_params(strings(bad).iter(), &template).is_err());
         }

@@ -279,7 +279,7 @@ impl Executor for ShellExecutor<'_> {
             let measurement = self.run_command_and_measure(
                 &Command::new(None, ""),
                 BenchmarkIteration::NonBenchmarkRun,
-                None,
+                Some(CmdFailureAction::RaiseError),
                 &CommandOutputPolicy::Null,
             );
 

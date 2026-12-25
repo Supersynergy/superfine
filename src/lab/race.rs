@@ -250,6 +250,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         json!({"label":label,"rounds":rounds,"stopped":stopped,
         "warmup":warmup,"checked_stdout":checked,"schedule":"balanced-pairs","planned_looks":plan,
         "alpha_per_interval":alpha,"noise_pct":noise,"commands":rows,
+        "host":json!({
+            "cpu_model": super::watch::cpu_model(),
+            "cpus": super::phases::load().map(|(_, c)| c),
+            "one_minute": super::phases::load().map(|(l, _)| l),
+        }),
         "platform":[std::env::consts::OS,std::env::consts::ARCH]}),
         &message,
     )

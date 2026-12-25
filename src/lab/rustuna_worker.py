@@ -5,29 +5,76 @@ import sys
 import rustuna
 
 spec = json.loads(sys.stdin.readline())
+sampler_name = spec.get("sampler", "tpe")
+seed = spec["seed"]
+if sampler_name == "cmaes":
+    sampler = rustuna.samplers.CmaEsSampler(seed=seed)
+elif sampler_name == "random":
+    sampler = rustuna.samplers.RandomSampler(seed=seed)
+else:
+    sampler = rustuna.samplers.TPESampler(seed=seed, multivariate=True)
+
+storage = None
+storage_path = spec.get("storage")
+if storage_path:
+    storage = rustuna.storages.SQLite3Storage(storage_path)
+
 study = rustuna.create_study(
+    study_name=spec.get("study_name"),
+    storage=storage,
     direction="minimize",
-    sampler=rustuna.samplers.TPESampler(seed=spec["seed"], multivariate=True),
+    sampler=sampler,
+    load_if_exists=bool(storage),
 )
 trial = None
 for line in sys.stdin:
     message = json.loads(line)
     reply = {}
-    if message["op"] == "ask":
+    op = message["op"]
+    if op == "ask":
         trial = study.ask()
-        # Indices, so that Rustuna never interprets a value.
-        reply = {
-            name: trial.suggest_categorical(name, list(range(count)))
-            for name, count in spec["params"]
-        }
-    elif message["op"] == "tell":
+        # Preserve ordinality for numeric parameters; categorical stays unordered.
+        reply = {}
+        for item in spec["params"]:
+            name, count, kind = item[0], item[1], item[2]
+            if kind in ("int", "ordinal"):
+                reply[name] = trial.suggest_int(name, 0, count - 1)
+            else:
+                reply[name] = trial.suggest_categorical(name, list(range(count)))
+    elif op == "tell":
         if message["value"] is None:
             study.tell(trial.number, state=rustuna.trial.TrialState.FAIL)
         else:
             study.tell(trial.number, message["value"])
-    elif message["op"] == "importance":
+    elif op == "replay":
+        # Replay completed observations directly without re-running or calling ask().
+        params = {}
+        distributions = {}
+        for item, chosen in zip(spec["params"], message["choice"]):
+            name, count, kind = item[0], item[1], item[2]
+            params[name] = chosen
+            if kind in ("int", "ordinal"):
+                distributions[name] = rustuna.distributions.IntDistribution(0, count - 1)
+            else:
+                distributions[name] = rustuna.distributions.CategoricalDistribution(
+                    list(range(count))
+                )
+        if message["value"] is None:
+            rt = rustuna.create_trial(
+                params=params,
+                distributions=distributions,
+                state=rustuna.trial.TrialState.FAIL,
+            )
+        else:
+            rt = rustuna.create_trial(
+                params=params,
+                distributions=distributions,
+                value=message["value"],
+            )
+        study.add_trial(rt)
+    elif op == "importance":
         try:
-            reply = rustuna.importance.get_param_importances(study)
-        except Exception:
-            reply = {}
+            reply = {"values": rustuna.importance.get_param_importances(study)}
+        except Exception as exc:
+            reply = {"values": {}, "error": f"{type(exc).__name__}: {exc}"}
     print(json.dumps(reply), flush=True)

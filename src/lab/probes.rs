@@ -183,6 +183,53 @@ fn get(url: &str, timeout: f64, compressed: bool) -> Result<Value> {
     )
 }
 
+fn get_batch(url: &str, count: usize, timeout: f64, compressed: bool) -> Result<Vec<Value>> {
+    let devnull = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut cmd = Command::new("curl");
+    let timeout_str = timeout.to_string();
+    for i in 0..count {
+        if i > 0 {
+            cmd.arg("--next");
+        }
+        cmd.args([
+            "--disable",
+            "--globoff",
+            "--silent",
+            "--proto",
+            "=http,https",
+            "--max-time",
+            &timeout_str,
+            "--output",
+            devnull,
+            "--write-out",
+            "%{http_code} %{time_starttransfer} %{time_total} %{size_download}\n",
+            "--url",
+            url,
+        ]);
+        if compressed {
+            cmd.arg("--compressed");
+        }
+    }
+    let output = cmd
+        .stdin(Stdio::null())
+        .output()
+        .context("http requires curl in PATH")?;
+    let stdout = String::from_utf8(output.stdout)?;
+    let mut out = Vec::with_capacity(count);
+    for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        ensure!(fields.len() == 4, "unexpected curl timing output");
+        let code = fields[0].parse::<u16>()?;
+        let first = fields[1].parse::<f64>()? * 1000.;
+        let time = fields[2].parse::<f64>()? * 1000.;
+        let bytes = fields[3].parse::<u64>()?;
+        let success = (200..300).contains(&code);
+        out.push(json!({"ok":success,"status":code,"curl_exit":output.status.code(),"ttfb_ms":first,"ms":time,"bytes":bytes}));
+    }
+    ensure!(out.len() == count, "unexpected curl batch response count");
+    Ok(out)
+}
+
 fn metric(samples: &[Value], key: &str) -> Vec<f64> {
     samples
         .iter()
@@ -211,6 +258,8 @@ pub(super) fn http(args: &ArgMatches) -> Result<()> {
     let noise = required_number(args, "noise-pct", 100.)?;
     let warmup = integer(args, "warmup");
     let compressed = args.get_flag("compressed");
+    let keep_alive = args.get_flag("keep-alive");
+    ensure!(!keep_alive || jobs == 1, "--keep-alive requires --jobs 1");
     let mut first_warmup = None;
     for round in 0..warmup {
         for (i, url) in urls.iter().enumerate() {
@@ -223,44 +272,49 @@ pub(super) fn http(args: &ArgMatches) -> Result<()> {
     if urls.len() == 1 {
         let url = urls[0];
         let start = Instant::now();
-        let samples = thread::scope(|scope| -> Result<Vec<Value>> {
-            let workers = (0..jobs)
-                .map(|k| {
-                    scope.spawn(move || {
-                        (k..runs)
-                            .step_by(jobs)
-                            .map(|_| get(url, timeout, compressed))
-                            .collect::<Result<Vec<_>>>()
+        let samples = if keep_alive {
+            get_batch(url, runs, timeout, compressed)?
+        } else {
+            thread::scope(|scope| -> Result<Vec<Value>> {
+                let workers = (0..jobs)
+                    .map(|k| {
+                        scope.spawn(move || {
+                            (k..runs)
+                                .step_by(jobs)
+                                .map(|_| get(url, timeout, compressed))
+                                .collect::<Result<Vec<_>>>()
+                        })
                     })
-                })
-                .collect::<Vec<_>>();
-            let mut v = vec![];
-            for worker in workers {
-                v.extend(
-                    worker
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("HTTP worker failed"))??,
-                );
-            }
-            Ok(v)
-        })?;
+                    .collect::<Vec<_>>();
+                let mut v = vec![];
+                for worker in workers {
+                    v.extend(
+                        worker
+                            .join()
+                            .map_err(|_| anyhow::anyhow!("HTTP worker failed"))??,
+                    );
+                }
+                Ok(v)
+            })?
+        };
         let wall = start.elapsed().as_secs_f64();
         let times = metric(&samples, "ms");
         let ok = times.len();
         let stats = (!times.is_empty()).then(|| describe(times, 0.05));
         let rps = ok as f64 / wall;
         let message = format!(
-            "{ok}/{runs} successful  ·  {rps:.2} accepted/s  ·  p95 {} ms",
+            "{ok}/{runs} successful  ·  {rps:.2} accepted/s  ·  p95 {} ms{}",
             stats
                 .as_ref()
-                .map_or_else(|| "n/a".into(), |s| format!("{:.3}", s.p95))
+                .map_or_else(|| "n/a".into(), |s| format!("{:.3}", s.p95)),
+            if keep_alive { "  ·  keep-alive" } else { "" }
         );
         emit(
             args,
             "http",
             json!({"requests":runs,"jobs":jobs,"successful":ok,"success_per_second":rps,
             "error_rate":(runs-ok) as f64/runs as f64,"latency_ms":stats,"samples":samples,
-            "wall_ms":wall*1000.,"warmup":warmup,"first_warmup_ms":first_warmup,"compressed":compressed}),
+            "wall_ms":wall*1000.,"warmup":warmup,"first_warmup_ms":first_warmup,"compressed":compressed,"keep_alive":keep_alive}),
             &message,
         )?;
         if ok != runs {

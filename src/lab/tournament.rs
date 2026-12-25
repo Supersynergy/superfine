@@ -2,10 +2,10 @@
 //! the survivor meets the baseline on tasks nobody was selected on, and only a
 //! supported gain makes it the new champion.
 use super::{
-    agent_compare::{compare, known, Figure, Point},
+    agent_compare::{compare_with, known, CompareOpts, Figure, Point, QualityTest},
     agent_tune::{
-        format_table, grouped, points, run_eval, Baseline, ConfigSummary, Constraints, Objective,
-        Observation, RunId,
+        format_table, grouped_with, points, run_eval_with, Baseline, ConfigSummary, Constraints,
+        Objective, Observation, RunId, ScoreMethod,
     },
     arena::{self, Config, Job, Plan, Setup, Task, MAX_CONFIGS},
     emit,
@@ -325,6 +325,9 @@ fn rank(rows: &mut [ConfigSummary]) {
 
 struct Rules {
     objective: Objective,
+    score_method: ScoreMethod,
+    test: QualityTest,
+    max_pass_drop: f64,
     constraints: Constraints,
     /// None: at least as reliable as the baseline on the same training tasks.
     min_pass_rate: Option<f64>,
@@ -370,12 +373,16 @@ impl Rules {
             v.resize(known.len() + open, add);
             v
         };
-        let best = compare(
+        let best = compare_with(
             ("", &extend(base, point(false))),
             ("", &extend(cand, point(true))),
             self.objective.as_str(),
-            self.noise_pct,
-            self.alpha,
+            CompareOpts {
+                noise: self.noise_pct,
+                family_alpha: self.alpha,
+                test: self.test,
+                max_pass_drop: self.max_pass_drop,
+            },
         );
         best.verdict != "improved"
     }
@@ -413,7 +420,12 @@ fn compete(
         let names: Vec<&str> = setups.iter().map(|s| s.config.name.as_str()).collect();
         let rows = arena.ledger.select(&names, &train[..n], repeats);
         let refs: Vec<&Observation> = rows.iter().collect();
-        let mut table = grouped(&refs, &rules.gate(base, &refs), rules.objective)?;
+        let mut table = grouped_with(
+            &refs,
+            &rules.gate(base, &refs),
+            rules.objective,
+            rules.score_method,
+        )?;
         rank(&mut table);
         let keep = if field.len() > 1 {
             field.len().div_ceil(2)
@@ -444,7 +456,7 @@ fn compete(
     let rows = arena.ledger.select(&[base, name], train, repeats);
     let refs: Vec<&Observation> = rows.iter().collect();
     let gate = rules.gate(base, &refs);
-    let picked = run_eval(&rows, &gate, rules.objective, None)?.selected;
+    let picked = run_eval_with(&rows, &gate, rules.objective, None, rules.score_method)?.selected;
     let mut all = Vec::new();
     for s in challengers.iter().chain([baseline]) {
         all.extend(arena.ledger.select(&[&s.config.name], train, repeats));
@@ -500,9 +512,17 @@ fn compete(
         noise_pct: rules.noise_pct,
         tuning_cost_usd: None,
         alpha: rules.alpha,
+        test: rules.test,
+        max_pass_drop: rules.max_pass_drop,
     };
     // Selection is repeated on training rows only; it must name the finalist again.
-    let eval = run_eval(&rows, &gate, rules.objective, Some(rule))?;
+    let eval = run_eval_with(
+        &rows,
+        &gate,
+        rules.objective,
+        Some(rule),
+        rules.score_method,
+    )?;
     let accepted = eval.accepted && !hopeless && eval.selected.as_deref() == Some(name);
     if let Some(c) = &eval.comparison {
         write!(log, "Final{}", c.describe()?)?;
@@ -701,6 +721,9 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     };
     let rules = Rules {
         objective,
+        score_method: ScoreMethod::parse(text(args, "score-method"))?,
+        test: QualityTest::parse(text(args, "test"))?,
+        max_pass_drop: required_number(args, "max-pass-drop", 1.0)?,
         constraints: Constraints::from_args(args, 0.)?,
         min_pass_rate: number(args, "min-pass-rate", 1.0)?,
         noise_pct: required_number(args, "noise-pct", 100.0)?,

@@ -188,6 +188,81 @@ fn sgg(v: &Value) -> Result<Option<Observation>> {
     Ok(Some(o))
 }
 
+fn duration_ms(timing: &Value) -> Option<f64> {
+    let start = humantime::parse_rfc3339(timing["started_at"].as_str()?).ok()?;
+    let end = humantime::parse_rfc3339(timing["finished_at"].as_str()?).ok()?;
+    end.duration_since(start)
+        .ok()
+        .map(|d| d.as_secs_f64() * 1000.0)
+}
+
+// A Harbor TrialResult JSON object (schema_version 1).
+fn harbor_one(v: &Value) -> Result<Observation> {
+    let task = words_of(&v["task_name"]).context("Harbor trial without task_name")?;
+    let agent_name =
+        words_of(&v["agent_info"]["name"]).context("Harbor trial without agent_info.name")?;
+    let model = words_of(&v["agent_info"]["model_info"]["name"]);
+    let config = match &model {
+        Some(m) if !m.trim().is_empty() => format!("{agent_name}/{m}"),
+        _ => agent_name,
+    };
+    let reward = v["verifier_result"]["rewards"]
+        .as_object()
+        .and_then(|m| m.get("reward").or_else(|| m.values().next()))
+        .and_then(Value::as_f64);
+    let score = reward
+        .filter(|r| (0.0..=1.0).contains(r))
+        .or_else(|| (!v["exception_info"].is_null()).then_some(0.0));
+    let accepted = v["exception_info"].is_null() && reward.is_some_and(|r| r >= 1.0 - 1e-12);
+    let ms = duration_ms(&v["agent_execution"])
+        .or_else(|| {
+            let start = v["started_at"].as_str()?;
+            let end = v["finished_at"].as_str()?;
+            duration_ms(&serde_json::json!({"started_at": start, "finished_at": end}))
+        })
+        .with_context(|| format!("Harbor trial '{task}' has no execution timing"))?;
+    let mut o = blank(config, task, accepted, ms);
+    o.model = model;
+    o.score = score;
+    let contexts: Vec<&Value> = if v["agent_result"].is_object() {
+        vec![&v["agent_result"]]
+    } else {
+        v["step_results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["agent_result"].is_object().then_some(&s["agent_result"]))
+            .collect()
+    };
+    if !contexts.is_empty() {
+        let sum_opt = |key: &str| -> Option<u64> {
+            let vals: Vec<u64> = contexts.iter().filter_map(|c| c[key].as_u64()).collect();
+            (!vals.is_empty()).then(|| vals.iter().sum())
+        };
+        let input = sum_opt("n_input_tokens");
+        let output = sum_opt("n_output_tokens");
+        o.cache_read = sum_opt("n_cache_tokens").unwrap_or(0);
+        o.output_tokens = output.unwrap_or(0);
+        o.total_tokens = match (input, output) {
+            (Some(i), Some(out)) => Some(i + out),
+            (Some(i), None) => Some(i),
+            (None, Some(out)) => Some(out),
+            _ => None,
+        }
+        .filter(|t| *t > 0);
+        let costs: Vec<f64> = contexts
+            .iter()
+            .filter_map(|c| c["cost_usd"].as_f64())
+            .collect();
+        o.cost_usd = (!costs.is_empty()).then(|| costs.iter().sum());
+    }
+    Ok(o)
+}
+
+fn is_harbor(v: &Value) -> bool {
+    v["task_name"].is_string() && v["agent_info"].is_object()
+}
+
 fn convert(raw: &str) -> Result<Vec<Observation>> {
     if let Ok(v) = serde_json::from_str::<Value>(raw) {
         if v["results"]["results"].is_array() {
@@ -195,6 +270,14 @@ fn convert(raw: &str) -> Result<Vec<Observation>> {
         }
         if v["eval"].is_object() {
             return inspect(&v);
+        }
+        if is_harbor(&v) {
+            return Ok(vec![harbor_one(&v)?]);
+        }
+        if let Some(arr) = v.as_array() {
+            if !arr.is_empty() && arr.iter().all(is_harbor) {
+                return arr.iter().map(harbor_one).collect();
+            }
         }
     }
     let mut rows = Vec::new();
@@ -209,7 +292,7 @@ fn convert(raw: &str) -> Result<Vec<Observation>> {
     }
     ensure!(
         !rows.is_empty(),
-        "unknown format; expected promptfoo, Inspect or a SynergyCoder bench ledger"
+        "unknown format; expected promptfoo, Inspect, Harbor or a SynergyCoder bench ledger"
     );
     Ok(rows)
 }
@@ -316,6 +399,22 @@ mod tests {
         assert_eq!((rows[1].accepted, rows[1].score), (false, Some(0.5)));
         assert_eq!((rows[2].accepted, rows[2].score), (false, Some(0.)));
         assert!(convert(r#"{"eval":{"model":"m"}}"#).is_err());
+    }
+
+    #[test]
+    fn harbor_trials_map_rewards_usage_and_duration() {
+        let raw = r#"{"schema_version":1,"task_name":"fix-bug","agent_info":{"name":"claude-code","version":"1.0","model_info":{"name":"claude-sonnet","provider":"anthropic"}},"agent_result":{"n_input_tokens":100,"n_cache_tokens":20,"n_output_tokens":10,"cost_usd":0.05},"verifier_result":{"rewards":{"reward":1.0}},"agent_execution":{"started_at":"2026-12-01T10:00:00Z","finished_at":"2026-12-01T10:00:02.5Z"},"exception_info":null}"#;
+        let rows = convert(raw).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].config, "claude-code/claude-sonnet");
+        assert_eq!(rows[0].task_id, "fix-bug");
+        assert!(rows[0].accepted);
+        assert_eq!(rows[0].score, Some(1.0));
+        assert!((rows[0].ms - 2500.0).abs() < 1e-6);
+        assert_eq!(rows[0].total_tokens, Some(110));
+        assert_eq!(rows[0].cache_read, 20);
+        assert_eq!(rows[0].output_tokens, 10);
+        assert_eq!(rows[0].cost_usd, Some(0.05));
     }
 
     #[test]

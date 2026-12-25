@@ -46,7 +46,7 @@ fn self_describing_help_and_validation() {
     sf().arg("--version")
         .assert()
         .success()
-        .stdout(contains("superfine 3.3.1"));
+        .stdout(contains(concat!("superfine ", env!("CARGO_PKG_VERSION"))));
     sf().arg("--help")
         .assert()
         .success()
@@ -1379,4 +1379,238 @@ fn import_feeds_agent_tune() {
     );
     assert_eq!(data["selected"], "new");
     assert_eq!(data["comparison"]["verdict"], "improved");
+}
+
+#[test]
+fn mcp_supports_2026_07_28_stateless_and_tournament_yield_fields() {
+    let d = tempdir().unwrap();
+    let file = d.path().join("tour.json");
+    fs::write(
+        &file,
+        json!({
+            "schema": "superfine/3",
+            "kind": "tournament",
+            "version": "3.4.0",
+            "data": {
+                "objective": "tokens",
+                "champion": "lean",
+                "accepted": true,
+                "generations": [],
+                "generations_run": 2,
+                "stopped": "plateau",
+                "archive": [{"generation": 1, "accepted": true}],
+                "yield": {"tokens_spent": 4200, "tokens_unknown": 0, "accepted_changes": 1, "tokens_per_accepted": 4200.0},
+                "alpha": 0.05,
+                "noise_pct": 1.0,
+                "runs": {"executed": 10, "reused": 0, "full_grid": 20},
+                "spent_usd": 0.1
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let input = [
+        json!({"jsonrpc":"2.0","id":1,"method":"server/discover"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"superfine_report","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"1999-01-01"}}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    let out = sf()
+        .arg("mcp")
+        .arg(&file)
+        .write_stdin(input + "\n")
+        .assert()
+        .success();
+    let v: Vec<Value> = std::str::from_utf8(&out.get_output().stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(v.len(), 4);
+    assert_eq!(v[0]["result"]["supportedVersions"][0], "2026-07-28");
+    assert_eq!(v[1]["result"]["cacheScope"], "private");
+    assert_eq!(v[1]["result"]["ttlMs"], 300000);
+    let data = &v[2]["result"]["structuredContent"]["data"];
+    assert_eq!(data["generations_run"], 2);
+    assert_eq!(data["stopped"], "plateau");
+    assert_eq!(data["archive"].as_array().unwrap().len(), 1);
+    assert_eq!(data["yield"]["tokens_per_accepted"], 4200.0);
+    assert_eq!(v[3]["error"]["code"], -32022);
+    assert_eq!(v[3]["error"]["data"]["supported"][0], "2026-07-28");
+}
+
+#[test]
+fn search_sequential_stops_early_and_state_resumes() {
+    let d = tempdir().unwrap();
+    let state = d.path().join("search.jsonl");
+    let cmd = "sh -c 'sleep {d}'";
+    let first = report(sf().args([
+        "search",
+        "--param",
+        "d=0.06,0.005",
+        "--runs",
+        "2",
+        "--confirm",
+        "20",
+        "--sequential",
+        "--state",
+        state.to_str().unwrap(),
+        "--json",
+        cmd,
+    ]));
+    assert_eq!(first["accepted"], true);
+    assert_eq!(first["confirmation"]["method"], "e-value");
+    assert!(first["confirmation"]["rounds"].as_u64().unwrap() < 20);
+    assert!(first["confirmation"]["e_value"].as_f64().unwrap() >= 40.0);
+
+    // Re-running with the same --state reuses search-phase evaluations.
+    let second = report(sf().args([
+        "search",
+        "--param",
+        "d=0.06,0.005",
+        "--runs",
+        "2",
+        "--confirm",
+        "20",
+        "--sequential",
+        "--state",
+        state.to_str().unwrap(),
+        "--json",
+        cmd,
+    ]));
+    assert_eq!(second["accepted"], true);
+    assert!(second["reused"].as_u64().unwrap() >= 1);
+    assert!(second["executions"].as_u64().unwrap() < first["executions"].as_u64().unwrap());
+}
+
+#[test]
+fn agent_tune_supports_pass_k_rank_score_wilcoxon_and_margin() {
+    let d = tempdir().unwrap();
+    let file = d.path().join("runs.jsonl");
+    let mut rows = Vec::new();
+    for i in 0..10 {
+        let split = if i < 2 { "train" } else { "holdout" };
+        let cand_score = if split == "holdout" {
+            0.85 + (i as f64 - 2.0) * 0.02
+        } else {
+            0.85
+        };
+        for r in 1..=2 {
+            rows.push(json!({"config":"base","task_id":format!("t{i}"),"split":split,"run":r,"accepted":true,"score":0.8,"ms":200,"total_tokens":1000,"cost_usd":0.10}));
+            // Candidate cheaper, strictly higher continuous scores on 8/8 holdout tasks, one flaky repeat on t0.
+            let ok = !(i == 0 && r == 2);
+            rows.push(json!({"config":"cand","task_id":format!("t{i}"),"split":split,"run":r,"accepted":ok,"score":cand_score,"ms":100,"total_tokens":500,"cost_usd":0.05}));
+        }
+    }
+    fs::write(
+        &file,
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let data = report(sf().args([
+        "agent-tune",
+        file.to_str().unwrap(),
+        "--baseline",
+        "base",
+        "--min-pass-rate",
+        "0.5",
+        "--objective",
+        "balanced",
+        "--score-method",
+        "rank",
+        "--test",
+        "wilcoxon",
+        "--json",
+    ]));
+    assert_eq!(data["comparison"]["quality"]["test"], "wilcoxon");
+    let cand_train = data["train"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["config"] == "cand")
+        .unwrap();
+    assert_eq!(cand_train["pass_k"], 2);
+    assert!(cand_train["pass_pow_k"].as_f64().unwrap() < cand_train["pass_at_k"].as_f64().unwrap());
+    assert_eq!(data["comparison"]["verdict"], "improved");
+}
+
+#[test]
+fn http_keep_alive_batches_requests_on_one_connection() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/ok", socket.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut client, _) = socket.accept().unwrap();
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        for i in 0..3 {
+            let mut s = String::new();
+            while reader.read_line(&mut s).unwrap() > 0 && !s.ends_with("\r\n\r\n") {}
+            let conn = if i == 2 { "close" } else { "keep-alive" };
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: {conn}\r\n\r\nok"
+            )
+            .unwrap();
+            client.flush().unwrap();
+        }
+    });
+    let data = report(sf().args(["http", "--keep-alive", "-r", "3", "--json", &url]));
+    server.join().unwrap();
+    assert_eq!(data["keep_alive"], true);
+    assert_eq!(data["successful"], 3);
+    assert_eq!(data["requests"], 3);
+}
+
+#[test]
+fn import_parses_harbor_trial_json() {
+    let d = tempdir().unwrap();
+    let file = d.path().join("harbor.json");
+    let trials = [
+        json!({"schema_version":1,"task_name":"t1","agent_info":{"name":"a","version":"1","model_info":{"name":"m1"}},"agent_result":{"n_input_tokens":100,"n_cache_tokens":10,"n_output_tokens":20,"cost_usd":0.02},"verifier_result":{"rewards":{"reward":1.0}},"agent_execution":{"started_at":"2026-12-01T10:00:00Z","finished_at":"2026-12-01T10:00:01Z"}}),
+        json!({"schema_version":1,"task_name":"t2","agent_info":{"name":"a","version":"1","model_info":{"name":"m1"}},"agent_result":{"n_input_tokens":120,"n_cache_tokens":0,"n_output_tokens":10,"cost_usd":0.03},"verifier_result":{"rewards":{"reward":0.5}},"agent_execution":{"started_at":"2026-12-01T10:00:00Z","finished_at":"2026-12-01T10:00:02Z"}}),
+    ];
+    fs::write(&file, json!(trials).to_string()).unwrap();
+    sf().arg("import")
+        .arg(&file)
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(contains("2       2  a/m1"));
+}
+
+#[test]
+fn output_file_is_preserved_and_shell_calibration_still_fails_with_ignore_failure() {
+    let d = tempdir().unwrap();
+    let out_file = d.path().join("out.txt");
+    sf().args([
+        "-r",
+        "1",
+        "-S",
+        "--prepare",
+        "echo prepare-noise",
+        "--conclude",
+        "echo conclude-noise",
+        "--output",
+        out_file.to_str().unwrap(),
+        "echo real-output",
+    ])
+    .assert()
+    .success();
+    let content = fs::read_to_string(&out_file).unwrap();
+    assert_eq!(content.trim(), "real-output");
+
+    sf().args(["--ignore-failure", "--shell", "false", "true"])
+        .assert()
+        .failure()
+        .stderr(contains("Could not measure shell execution time"));
 }

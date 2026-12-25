@@ -1,3 +1,16 @@
+# Superfine 3.4.0
+
+- Support the stateless `2026-07-28` MCP specification alongside the legacy `2025-11-25` handshake: `server/discover`, per-request `_meta["io.modelcontextprotocol/protocolVersion"]`, `-32022` unsupported-version errors, and `ttlMs`/`cacheScope` cache hints on `tools/list`.
+- Expose missing `tournament` summary fields (`generations_run`, `stopped`, `archive`, `yield`) and `search` fields (`executions`, `importance_error`) through `superfine mcp`.
+- Add `--sequential` anytime-valid e-value confirmation to `search` (exact mixture-binomial supermartingale on `[0.5, 1]`, valid under continuous optional stopping at alpha 0.05 via Ville's inequality).
+- Add `--state FILE` locked JSONL checkpointing/resume for `search`, `--sampler tpe|cmaes|random` for `rustuna`, ordinal/integer parameter inference in `rustuna_worker.py`, duplicate-proposal reuse, and explicit `importance_error` reporting instead of swallowing errors.
+- Add `pass_k`, `pass_at_k` and `pass_pow_k` consistency metrics, `--score-method minmax|rank` for `balanced`, `--test sign|wilcoxon` for continuous paired `score` comparisons, and opt-in `--max-pass-drop` non-inferiority margin to `agent-tune` and `tournament`.
+- Add `--keep-alive` to `superfine http` (single curl process via `--next` for persistent connection / HTTP/2 measurement).
+- Add Harbor `TrialResult` JSON import support to `superfine import`.
+- Record macOS disk I/O bytes (`ri_diskio_bytesread`/`ri_diskio_byteswritten`) in `phases` and host CPU metadata (`cpu_model`, `cpus`, `one_minute`) in `race`, `phases` and `search`.
+- Fix two upstream Hyperfine issues: shell calibration fails regardless of `--ignore-failure`, and intermediate lifecycle commands (`--setup`/`--prepare`/`--conclude`/`--cleanup`) no longer overwrite `--output` files.
+- Add separate `LICENSE-MIT` and `LICENSE-APACHE` files alongside `LICENSE` so automated SPDX detectors recognize `MIT OR Apache-2.0`.
+
 # Superfine 3.3.1
 
 - Confirm a `search` winner in half the runs when the result is clear. A planned early look at half the rounds ends the confirmation once the paired change is already `faster` or `slower`; otherwise all rounds run and the final interval is the same as before. The early look only uses the part of the 5% error budget that the final interval leaves unused. The default of 20 rounds needs 20 instead of 40 executions for a clear winner. The report adds `planned_looks`, `alpha_per_look`, `planned_rounds` and `stopped`; `rounds` is the number actually run. See [methods](methods.md).

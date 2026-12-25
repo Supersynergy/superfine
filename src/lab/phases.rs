@@ -55,6 +55,10 @@ pub(super) struct Point {
     pub phase: String,
     pub ms: f64,
     pub cpu_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub io_read_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub io_write_bytes: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -231,11 +235,14 @@ impl Shared {
             return;
         }
         let cpu_ms = watch::cpu_ms(self.root);
+        let io = watch::io_bytes(self.root);
         for name in new {
             seen.points.push(Point {
                 phase: (*name).into(),
                 ms,
                 cpu_ms,
+                io_read_bytes: io.map(|(r, _)| r),
+                io_write_bytes: io.map(|(_, w)| w),
             });
             if self.until.as_deref() == Some(*name) {
                 let _ = tx.send(Signal::Until);
@@ -674,6 +681,8 @@ pub(super) fn observe(argv: &[String], probe: &Probe) -> Result<Trace> {
         .unwrap_or_default();
     #[cfg(unix)]
     group::release(root);
+    // Read disk I/O before reaping; proc_pid_rusage cannot inspect a reaped PID.
+    let exit_io = watch::io_bytes(root);
     let (cpu_ms, rss_bytes, status) = crate::timer::reap(child)?;
 
     let mut seen = shared.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -681,6 +690,8 @@ pub(super) fn observe(argv: &[String], probe: &Probe) -> Result<Trace> {
         phase: "spawned".into(),
         ms: spawned,
         cpu_ms: cpu_ms.map(|_| 0.),
+        io_read_bytes: None,
+        io_write_bytes: None,
     }];
     points.append(&mut seen.points);
     if probe.idle.is_some() {
@@ -689,6 +700,8 @@ pub(super) fn observe(argv: &[String], probe: &Probe) -> Result<Trace> {
                 phase: "settled".into(),
                 ms,
                 cpu_ms: None,
+                io_read_bytes: None,
+                io_write_bytes: None,
             });
         }
     }
@@ -719,6 +732,8 @@ pub(super) fn observe(argv: &[String], probe: &Probe) -> Result<Trace> {
                 phase: "exit".into(),
                 ms,
                 cpu_ms,
+                io_read_bytes: exit_io.map(|(r, _)| r),
+                io_write_bytes: exit_io.map(|(_, w)| w),
             });
         }
     }
@@ -947,11 +962,16 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             "peak_rss_bytes":traces.iter().filter_map(|t| t.rss_bytes).max(),"samples":traces}),
         );
     }
+    let host = json!({
+        "cpu_model": watch::cpu_model(),
+        "cpus": before.map(|(_, c)| c),
+        "one_minute": before.map(|(l, _)| l),
+    });
     emit(
         args,
         "phases",
         json!({"rounds":runs,"warmup":warmup,"noise_pct":noise,"alpha_per_interval":alpha,
-        "load":before.map(|(l, cpus)| json!({"one_minute":l,"cpus":cpus})),"tty":probe.tty,
+        "load":before.map(|(l, cpus)| json!({"one_minute":l,"cpus":cpus})),"host":host,"tty":probe.tty,
         "until":probe.until,"commands":rows,
         "platform":[std::env::consts::OS,std::env::consts::ARCH]}),
         message.trim_end(),

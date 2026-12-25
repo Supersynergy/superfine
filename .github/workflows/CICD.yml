@@ -64,7 +64,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
           mkdir -p "$dir/completions" dist
           cp "target/release/superfine$ext" "$dir/"
-          cp LICENSE docs/reference/superfine.1 "$dir/"
+          cp LICENSE LICENSE-MIT LICENSE-APACHE docs/reference/superfine.1 "$dir/"
           cp target/completions/* "$dir/completions/"
           "$dir/superfine$ext" --version | grep -F "superfine $version"
           "$dir/superfine$ext" score docs/examples/rankings.jsonl --json | jq -e '.data.scores | length == 2'

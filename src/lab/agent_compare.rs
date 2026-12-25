@@ -1,8 +1,39 @@
 //! Paired comparison of an agent-tune pick with the current baseline. Tasks are
 //! the independent unit; repeated runs of a task are averaged before this step.
-use super::stats::{describe, verdict};
+use super::stats::{describe, verdict, wilcoxon_signed_rank_p};
 use serde::Serialize;
 use std::fmt::Write;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum QualityTest {
+    Sign,
+    Wilcoxon,
+}
+
+impl QualityTest {
+    pub fn parse(raw: &str) -> Result<Self, anyhow::Error> {
+        match raw {
+            "sign" => Ok(Self::Sign),
+            "wilcoxon" => Ok(Self::Wilcoxon),
+            _ => anyhow::bail!("invalid --test '{raw}'; expected sign|wilcoxon"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sign => "sign",
+            Self::Wilcoxon => "wilcoxon",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CompareOpts {
+    pub noise: f64,
+    pub family_alpha: f64,
+    pub test: QualityTest,
+    pub max_pass_drop: f64,
+}
 
 /// A figure the agent reports about itself. A run that broke cannot report one;
 /// that is excused, because it already counts as a failure. Anything else missing
@@ -40,6 +71,7 @@ pub(super) struct Point {
 #[derive(Debug, Serialize)]
 pub(super) struct Quality {
     measure: &'static str,
+    test: &'static str,
     baseline: f64,
     candidate: f64,
     better_tasks: usize,
@@ -120,6 +152,7 @@ fn change(metric: &'static str, pct: Option<Vec<f64>>, alpha: f64, noise: f64) -
     }
 }
 
+#[cfg(test)]
 pub(super) fn compare(
     (baseline, base): (&str, &[Point]),
     (candidate, cand): (&str, &[Point]),
@@ -127,6 +160,31 @@ pub(super) fn compare(
     noise: f64,
     family_alpha: f64,
 ) -> Comparison {
+    compare_with(
+        (baseline, base),
+        (candidate, cand),
+        objective,
+        CompareOpts {
+            noise,
+            family_alpha,
+            test: QualityTest::Sign,
+            max_pass_drop: 0.0,
+        },
+    )
+}
+
+pub(super) fn compare_with(
+    (baseline, base): (&str, &[Point]),
+    (candidate, cand): (&str, &[Point]),
+    objective: &str,
+    opts: CompareOpts,
+) -> Comparison {
+    let CompareOpts {
+        noise,
+        family_alpha,
+        test,
+        max_pass_drop,
+    } = opts;
     let pairs = || base.iter().zip(cand);
     let reported = |f: fn(&Point) -> Figure| {
         known(base.iter().map(f)).is_some() && known(cand.iter().map(f)).is_some()
@@ -171,9 +229,16 @@ pub(super) fn compare(
     let value = |p: &Point| p.score.filter(|_| scored).unwrap_or(p.pass);
     let better = pairs().filter(|(b, c)| value(c) > value(b) + 1e-12).count();
     let worse = pairs().filter(|(b, c)| value(c) < value(b) - 1e-12).count();
-    let p_value = sign_test(better, worse);
+    let p_value = match test {
+        QualityTest::Sign => sign_test(better, worse),
+        QualityTest::Wilcoxon => {
+            let diffs: Vec<f64> = pairs().map(|(b, c)| value(c) - value(b)).collect();
+            wilcoxon_signed_rank_p(&diffs)
+        }
+    };
     let quality = Quality {
         measure: if scored { "score" } else { "pass_rate" },
+        test: test.as_str(),
         baseline: mean(base.iter().map(value)),
         candidate: mean(cand.iter().map(value)),
         better_tasks: better,
@@ -182,16 +247,22 @@ pub(super) fn compare(
         verdict: match () {
             _ if better + worse == 0 => "tied",
             _ if p_value > alpha => "unclear",
-            _ if better > worse => "better",
+            _ if better > worse
+                || (matches!(test, QualityTest::Wilcoxon)
+                    && mean(cand.iter().map(value)) > mean(base.iter().map(value))) =>
+            {
+                "better"
+            }
             _ => "worse",
         },
     };
 
-    // A lower observed quality blocks the switch even when it is not significant:
-    // absence of proof is no licence to trade correctness for speed.
-    let pass_dropped =
-        mean(cand.iter().map(|p| p.pass)) < mean(base.iter().map(|p| p.pass)) - 1e-12;
-    let quality_dropped = pass_dropped || quality.candidate < quality.baseline - 1e-12;
+    // A lower observed quality blocks the switch unless within the explicit
+    // non-inferiority margin (--max-pass-drop, default 0).
+    let pass_dropped = mean(cand.iter().map(|p| p.pass))
+        < mean(base.iter().map(|p| p.pass)) - max_pass_drop - 1e-12;
+    let quality_dropped =
+        pass_dropped || quality.candidate < quality.baseline - max_pass_drop - 1e-12;
     let goal = changes
         .iter()
         .find(|c| c.metric == objective)
@@ -273,9 +344,9 @@ impl Comparison {
             writeln!(s, "  {:<9} {median}  ·  {band}  ·  {}", c.metric, c.verdict)?;
         }
         writeln!(s, "verdict: {}", self.verdict)?;
-        // Smallest n with 2 * 0.5^n <= alpha: below it no result can be conclusive.
+        // Smallest n with 2 * 0.5^n <= alpha: below it no sign-test result can be conclusive.
         let needed = (2. / self.alpha_per_test).log2().ceil() as usize;
-        if self.tasks < needed {
+        if self.quality.test == "sign" && self.tasks < needed {
             writeln!(
                 s,
                 "{} holdout tasks cannot support a verdict; use at least {needed}. Repeats do not replace tasks.",

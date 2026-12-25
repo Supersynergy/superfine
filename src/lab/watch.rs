@@ -41,6 +41,24 @@ pub(super) fn cpu_ms(root: i32) -> Option<f64> {
     )
 }
 
+/// Disk I/O bytes accumulated so far by the process tree (macOS only via rusage_info_v2).
+pub(super) fn io_bytes(root: i32) -> Option<(u64, u64)> {
+    let own = sys::io_bytes(root)?;
+    let (mut r, mut w) = own;
+    for (pid, _) in family(root).into_iter().skip(1) {
+        if let Some((cr, cw)) = sys::io_bytes(pid) {
+            r += cr;
+            w += cw;
+        }
+    }
+    Some((r, w))
+}
+
+/// Host CPU model string when exposed by the OS without external processes.
+pub(super) fn cpu_model() -> Option<String> {
+    sys::cpu_model()
+}
+
 /// Notes new processes and replaced executables between two looks.
 #[derive(Default)]
 pub(super) struct Tree {
@@ -129,6 +147,56 @@ mod sys {
             u.ri_user_time + u.ri_system_time + u.ri_child_user_time + u.ri_child_system_time;
         Some(ticks as f64 * tick_ms())
     }
+
+    pub fn io_bytes(pid: i32) -> Option<(u64, u64)> {
+        let mut usage = MaybeUninit::<libc::rusage_info_v2>::zeroed();
+        // SAFETY: the buffer has the layout requested by RUSAGE_INFO_V2.
+        let result =
+            unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, usage.as_mut_ptr().cast()) };
+        if result != 0 {
+            return None;
+        }
+        // SAFETY: zeroed storage, filled by the successful call.
+        let u = unsafe { usage.assume_init() };
+        Some((u.ri_diskio_bytesread, u.ri_diskio_byteswritten))
+    }
+
+    pub fn cpu_model() -> Option<String> {
+        let name = b"machdep.cpu.brand_string\0";
+        let mut len = 0usize;
+        // SAFETY: null output buffer queries required length only.
+        if unsafe {
+            libc::sysctlbyname(
+                name.as_ptr().cast(),
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || len == 0
+            || len > 512
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        // SAFETY: buf holds len writable bytes.
+        if unsafe {
+            libc::sysctlbyname(
+                name.as_ptr().cast(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+        {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&buf[..len]);
+        let trimmed = s.trim_end_matches('\0').trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -175,6 +243,31 @@ mod sys {
         let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
         (hz > 0).then_some(ticks as f64 * 1000. / hz as f64)
     }
+
+    pub fn io_bytes(pid: i32) -> Option<(u64, u64)> {
+        let raw = fs::read_to_string(format!("/proc/{pid}/io")).ok()?;
+        let mut r = None;
+        let mut w = None;
+        for line in raw.lines() {
+            if let Some(v) = line.strip_prefix("read_bytes: ") {
+                r = v.trim().parse().ok();
+            } else if let Some(v) = line.strip_prefix("write_bytes: ") {
+                w = v.trim().parse().ok();
+            }
+        }
+        r.zip(w)
+    }
+
+    pub fn cpu_model() -> Option<String> {
+        let raw = fs::read_to_string("/proc/cpuinfo").ok()?;
+        raw.lines().find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            matches!(k.trim(), "model name" | "Hardware" | "Processor")
+                .then(|| v.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -186,6 +279,12 @@ mod sys {
         None
     }
     pub fn cpu_ms(_: i32) -> Option<f64> {
+        None
+    }
+    pub fn io_bytes(_: i32) -> Option<(u64, u64)> {
+        None
+    }
+    pub fn cpu_model() -> Option<String> {
         None
     }
 }

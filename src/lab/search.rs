@@ -6,7 +6,7 @@ use super::{
     phases::{load, load_note, observe, Probe},
     race::order,
     required_number,
-    stats::{describe, median, verdict},
+    stats::{describe, median, spent, verdict},
     text, words,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -18,6 +18,19 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 const MAX_GRID: usize = 256;
+
+/// Planned looks of the confirmation as (rounds, alpha). The final interval is the one
+/// at 5% and rarely spends all of it; an early look at half the rounds gets the unused
+/// rest, so both together stay within 5% (union bound).
+fn confirm_plan(rounds: usize) -> Vec<(usize, f64)> {
+    let half = rounds.div_ceil(2);
+    let unused = spent(rounds, 0.05).map_or(0., |used| 0.05 - used);
+    if half < rounds && spent(half, unused).is_some() {
+        vec![(half, unused), (rounds, 0.05)]
+    } else {
+        vec![(rounds, 0.05)]
+    }
+}
 
 struct Param {
     name: String,
@@ -425,9 +438,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     };
     let winner = found.filter(|c| bench.value(c).is_some_and(|v| v < 0.));
     let mut proof = None;
+    let plan = confirm_plan(confirm);
     if let Some(choice) = &winner {
         // Fresh rounds: the search picked this value because it looked good.
         let mut values = Vec::with_capacity(confirm);
+        let mut result = None;
         for round in 0..confirm {
             let mut pair = [0f64; 2];
             for slot in order(2, round) {
@@ -436,15 +451,25 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                     .context("confirmation failed")?;
             }
             values.push(pair);
+            let Some(&(_, alpha)) = plan.iter().find(|(at, _)| *at == values.len()) else {
+                continue;
+            };
+            let change = describe(
+                values.iter().map(|[a, b]| 100. * (b / a - 1.)).collect(),
+                alpha,
+            );
+            let decision = verdict(change.median_ci, noise);
+            // A clear result at the early look needs no further rounds.
+            if values.len() == confirm || matches!(decision, "faster" | "slower") {
+                result = Some((change, decision));
+                break;
+            }
         }
-        let change = describe(
-            values.iter().map(|[a, b]| 100. * (b / a - 1.)).collect(),
-            0.05,
-        );
+        let (change, decision) = result.context("confirmation did not reach a planned look")?;
         let of = |i: usize| describe(values.iter().map(|v| v[i]).collect(), 0.05).median;
-        let decision = verdict(change.median_ci, noise);
         proof = Some((of(0), of(1), change, decision));
     }
+    let confirmed = proof.as_ref().map_or(0, |p| p.2.count);
     let accepted = proof.as_ref().is_some_and(|p| p.3 == "faster");
     if let Some(Value::Object(map)) = &insight {
         writeln!(
@@ -475,11 +500,19 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         (Some(choice), Some((old, new, change, decision))) => {
             let interval = change.median_ci.map_or_else(
                 || "interval unavailable".into(),
-                |[l, h]| format!("95% CI {l:+.1}..{h:+.1}%"),
+                |[l, h]| {
+                    let family = if plan.len() > 1 { "family " } else { "" };
+                    format!("95% {family}CI {l:+.1}..{h:+.1}%")
+                },
             );
+            let rounds = if confirmed < confirm {
+                format!("{confirmed} of {confirm} fresh rounds (clear at the early look)")
+            } else {
+                format!("{confirm} fresh rounds")
+            };
             write!(
                 message,
-                "\nwinner: {}\nconfirmed on {confirm} fresh rounds: {old:.1} → {new:.1} ms  ·  {:+.1}%  ·  {interval}  ·  {decision}",
+                "\nwinner: {}\nconfirmed on {rounds}: {old:.1} → {new:.1} ms  ·  {:+.1}%  ·  {interval}  ·  {decision}",
                 readable(&params, choice), change.median
             )?;
             if accepted {
@@ -509,7 +542,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         "importance":insight.as_ref().filter(|_| engine == "rustuna"),
         "winner":winner.as_ref().map(|c| label(&params, c)),
         "winner_command":winner.as_ref().filter(|_| accepted).map(|c| bench.argv(c)),
-        "confirmation":proof.map(|(old, new, change, decision)| json!({"rounds":confirm,
+        "confirmation":proof.map(|(old, new, change, decision)| json!({"rounds":confirmed,
+            "planned_rounds":confirm,
+            "planned_looks":plan.iter().map(|(at, _)| *at).collect::<Vec<_>>(),
+            "alpha_per_look":plan.iter().map(|(_, alpha)| *alpha).collect::<Vec<_>>(),
+            "stopped":if confirmed < confirm { "early" } else { "planned" },
             "baseline_ms":old,"winner_ms":new,"change_pct":change,"verdict":decision})),
         "accepted":accepted}),
         &message,
@@ -521,6 +558,31 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_early_look_only_spends_what_the_final_interval_leaves_unused() {
+        // Too little is left for an interval at half the rounds: one look, as before.
+        for rounds in [6, 10, 12, 17] {
+            assert_eq!(confirm_plan(rounds), vec![(rounds, 0.05)]);
+        }
+        // 20 rounds spend 4.14% at the end; ten rounds can decide with the rest.
+        let plan = confirm_plan(20);
+        assert_eq!(plan.len(), 2);
+        assert_eq!((plan[0].0, plan[1]), (10, (20, 0.05)));
+        assert!((plan[0].1 - 0.008611).abs() < 1e-6);
+        let mut early = 0;
+        for rounds in 6..=1000 {
+            let plan = confirm_plan(rounds);
+            assert_eq!(plan.last(), Some(&(rounds, 0.05)));
+            if let [(half, alpha), _] = plan[..] {
+                early += 1;
+                assert_eq!(half, rounds.div_ceil(2));
+                let total = spent(half, alpha).unwrap() + spent(rounds, 0.05).unwrap();
+                assert!(total <= 0.05 + 1e-12, "{}: {}", rounds, total);
+            }
+        }
+        assert_eq!(early, 988);
+    }
 
     fn strings(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

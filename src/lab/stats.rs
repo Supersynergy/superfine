@@ -25,7 +25,18 @@ pub fn percentile(sorted: &[f64], p: usize) -> f64 {
 // P(Bin(n, 1/2) < k) <= alpha/2. Limits are order statistics k and n+1-k.
 // The exact recurrence starts at 2^-n; CLI samples are capped at 1000.
 pub fn interval(sorted: &[f64], alpha: f64) -> Option<[f64; 2]> {
-    let n = sorted.len();
+    let (i, _) = rank(sorted.len(), alpha)?;
+    Some([sorted[i], sorted[sorted.len() - 1 - i]])
+}
+
+/// Error that `interval` really spends for n samples. The count is discrete,
+/// so part of alpha usually stays unused.
+pub fn spent(n: usize, alpha: f64) -> Option<f64> {
+    rank(n, alpha).map(|(_, error)| error)
+}
+
+/// Index of the lower limit and twice the binomial tail below it.
+fn rank(n: usize, alpha: f64) -> Option<(usize, f64)> {
     if !(1..=1000).contains(&n) {
         return None;
     }
@@ -37,7 +48,7 @@ pub fn interval(sorted: &[f64], alpha: f64) -> Option<[f64; 2]> {
         if tail > alpha * 0.5 {
             break;
         }
-        bound = Some([sorted[i], sorted[n - 1 - i]]);
+        bound = Some((i, 2. * tail));
         mass *= (n - i) as f64 / (i + 1) as f64;
     }
     bound
@@ -79,6 +90,9 @@ mod tests {
         assert_eq!(interval(&v[..6], 0.05), Some([1., 6.]));
         assert_eq!(interval(&v[..6], 0.01), None);
         assert_eq!(interval(&[4.; 1000], 0.05), Some([4., 4.]));
+        // Six samples: the interval is min..max and spends 2 * 2^-6 of the 5%.
+        assert_eq!(spent(6, 0.05), Some(0.03125));
+        assert_eq!(spent(5, 0.05), None);
     }
     #[test]
     fn do_not_turn_uncertainty_into_a_win() {

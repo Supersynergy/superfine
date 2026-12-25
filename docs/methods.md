@@ -103,6 +103,7 @@ The first value of each `--param` is the baseline. An empty value drops the argu
 - `--engine halving` (default) measures all combinations, up to 256, drops the slower half and doubles the rounds. The last survivor wins; a dropped candidate never returns. `--engine rustuna` proposes `--trials` candidates and suits larger spaces. It can miss the best combination. `--engine optuna` is kept as a compatibility alias and uses the same Rustuna backend.
 - `--check` rejects candidates whose stdout differs from the baseline. A candidate that fails is rejected too.
 - The winner runs `--confirm` fresh rounds against the baseline. Only `faster` counts. Otherwise the exit status is nonzero and the baseline stays.
+- The confirmation has an early look at half the rounds. The final interval is the one at α = 0.05; because the sample count is discrete it spends less than 5%, and the early look gets exactly the unused rest (union bound, 5% in total). A result that is already `faster` or `slower` at the early look ends the confirmation there, at half the cost. Otherwise all rounds run and the final interval is the same as without an early look. Where the unused rest is too small for an interval at half the rounds (for example 6 to 10, 12 and 17 rounds), there is only the final look. The report lists `planned_looks`, `alpha_per_look`, `planned_rounds`, the `rounds` actually run and `stopped` (`early` or `planned`).
 - `--metric cpu` minimizes CPU time, which is steadier than wall time on a busy host.
 
 ## Optional engines

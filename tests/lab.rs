@@ -46,7 +46,7 @@ fn self_describing_help_and_validation() {
     sf().arg("--version")
         .assert()
         .success()
-        .stdout(contains("superfine 3.3.0"));
+        .stdout(contains("superfine 3.3.1"));
     sf().arg("--help")
         .assert()
         .success()
@@ -1031,6 +1031,55 @@ done
             .to_string_lossy()
             .as_ref()
     ));
+}
+
+#[cfg(unix)]
+#[test]
+fn search_stops_the_confirmation_early_when_every_round_is_clear() {
+    // A loaded host can exceed the default limit of sf().
+    const LOADED: std::time::Duration = std::time::Duration::from_secs(60);
+    let data = report(sf().timeout(LOADED).args([
+        "search",
+        "-r",
+        "2",
+        "--confirm",
+        "20",
+        "--json",
+        "--param",
+        "pause=0.3,0",
+        "sleep {pause}",
+    ]));
+    let c = &data["confirmation"];
+    assert_eq!(c["verdict"], "faster");
+    assert_eq!(c["planned_looks"], json!([10, 20]));
+    assert_eq!(
+        (c["rounds"].as_u64(), c["stopped"].as_str()),
+        (Some(10), Some("early"))
+    );
+    assert_eq!(c["planned_rounds"], 20);
+    assert_eq!(c["change_pct"]["count"], 10);
+    // 2 rounds of baseline and candidate, then 10 confirmation pairs instead of 20.
+    assert_eq!(data["executions"], 24);
+
+    // Twelve rounds leave too little for an early look: all rounds run, as before.
+    let data = report(sf().timeout(LOADED).args([
+        "search",
+        "-r",
+        "2",
+        "--confirm",
+        "12",
+        "--json",
+        "--param",
+        "pause=0.3,0",
+        "sleep {pause}",
+    ]));
+    let c = &data["confirmation"];
+    assert_eq!(c["planned_looks"], json!([12]));
+    assert_eq!(
+        (c["rounds"].as_u64(), c["stopped"].as_str()),
+        (Some(12), Some("planned"))
+    );
+    assert_eq!(data["executions"], 28);
 }
 
 #[cfg(unix)]

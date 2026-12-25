@@ -1,3 +1,7 @@
+# Superfine 3.3.1
+
+- Confirm a `search` winner in half the runs when the result is clear. A planned early look at half the rounds ends the confirmation once the paired change is already `faster` or `slower`; otherwise all rounds run and the final interval is the same as before. The early look only uses the part of the 5% error budget that the final interval leaves unused. The default of 20 rounds needs 20 instead of 40 executions for a clear winner. The report adds `planned_looks`, `alpha_per_look`, `planned_rounds` and `stopped`; `rounds` is the number actually run. See [methods](methods.md).
+
 # Superfine 3.3.0
 
 - Run agent setups against each other with `tournament`. Weak setups leave after a few tasks; the survivor meets your current setup on tasks nobody was selected on. Each run gets a fresh copy of the task folder and an independent check. `--budget-usd`, `--max-runs` and an append-only result file make long tournaments safe to stop and continue.

@@ -1,6 +1,6 @@
 # Superfine 3.3
 
-[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.3.0) · [Messprotokoll](benchmarks/README.md)
+[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.3.1) · [Messprotokoll](benchmarks/README.md)
 
 Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit und zeigt, ob sich die Ergebnisse trotz der Schwankungen unterscheiden. Bei Suchaufgaben legst du fest, welche Treffer enthalten sein müssen.
 
@@ -9,7 +9,7 @@ Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit
 Das passende Archiv aus dem Release entpacken und im entpackten Ordner `./superfine --version` ausführen. Alternativ aus dem Quellcode installieren:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.3.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.3.1 superfine
 ```
 
 ## Ein fairer Vergleich

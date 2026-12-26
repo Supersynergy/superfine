@@ -450,7 +450,9 @@ Install optional optimizers into their own environments.
 Run a command inside an installed engine's environment.
 .TP
 .B compare
-Check two saved race reports for regressions.
+Compare a baseline race report with 1 to 64 subsequent reports in argument order.
+For multiple candidates, identify the first supported slowdown against the baseline.
+Use \-\-fail\-on\-regression to fail on any slower or inconclusive result.
 .TP
 .B mcp
 Expose one user-selected report as a read-only stdio tool.

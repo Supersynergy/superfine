@@ -1,5 +1,10 @@
 # Unreleased
 
+# Superfine 3.5.0
+
+- Compare up to 64 saved race reports against one baseline in a single `compare` call. Find the first supported slowdown and gate the whole series, including intermediate regressions. Two-file output is unchanged.
+- `race` reports unscaled median absolute deviation (MAD) in milliseconds alongside the median and in JSON (`data.commands[].mad_ms`).
+- `search --sequential` now reports a 95% median confidence sequence valid at the stopping round, rather than a fixed-sample interval. Text shows the e-value and threshold; JSON identifies `interval_method`. Running win counts and a binomial recurrence replace repeated factorial sums. Both search modes build the paired distribution only at reporting looks.
 - `search` (alias `supertune`) tunes across many inputs: `--input FILE` fills `{input}`, `--holdout FILE` checks and confirms the winner on unseen lines.
 - Add `--check-cmd` with `--min-pass-rate`, `--build` (once per candidate), `--metric memory` and `--max-rss-mib` to `search`.
 - `phases` reports how long the main process waited for a CPU (`queued_ms`, macOS and Linux).

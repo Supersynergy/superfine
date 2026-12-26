@@ -98,6 +98,18 @@ fn paired_rounds_preserve_reference_and_reject_wrong_answers() {
     assert_eq!(data["commands"][0]["command"], a);
     assert_eq!(data["commands"][1]["vs_first"]["verdict"], "inconclusive");
     assert!(data["commands"][0]["samples"][0]["cpu_ms"].is_number());
+    for row in data["commands"].as_array().unwrap() {
+        let median = row["wall_ms"]["median"].as_f64().unwrap();
+        let mut deviations: Vec<_> = row["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["ms"].as_f64().unwrap() - median).abs())
+            .collect();
+        deviations.sort_unstable_by(f64::total_cmp);
+        let expected = (deviations[1] + deviations[2]) / 2.;
+        assert!((row["mad_ms"].as_f64().unwrap() - expected).abs() < 1e-10);
+    }
     sf().args(["race", "--check", "-r", "1", "echo a", "echo b"])
         .assert()
         .failure()
@@ -1443,6 +1455,32 @@ fn mcp_supports_2026_07_28_stateless_and_tournament_yield_fields() {
     assert_eq!(v[3]["error"]["data"]["supported"][0], "2026-07-28");
 }
 
+#[cfg(unix)]
+#[test]
+fn sequential_search_does_not_claim_a_fixed_interval_at_six_rounds() {
+    // Six unanimous pairs suffice for the fixed CI, but not the e-process.
+    let out = sf()
+        .args([
+            "search",
+            "--param",
+            "d=0.08,0",
+            "-r",
+            "2",
+            "--confirm",
+            "6",
+            "--sequential",
+            "--json",
+            "sleep {d}",
+        ])
+        .assert()
+        .failure();
+    let report: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    let c = &report["data"]["confirmation"];
+    assert_eq!(c["rounds"], 6);
+    assert_eq!(c["verdict"], "inconclusive");
+    assert_eq!(c["change_pct"]["median_ci"], Value::Null);
+}
+
 #[test]
 fn search_sequential_stops_early_and_state_resumes() {
     let d = tempdir().unwrap();
@@ -1464,6 +1502,16 @@ fn search_sequential_stops_early_and_state_resumes() {
     ]));
     assert_eq!(first["accepted"], true);
     assert_eq!(first["confirmation"]["method"], "e-value");
+    assert_eq!(
+        first["confirmation"]["interval_method"],
+        "confidence-sequence"
+    );
+    assert!(
+        first["confirmation"]["change_pct"]["median_ci"][1]
+            .as_f64()
+            .unwrap()
+            < -1.0
+    );
     assert!(first["confirmation"]["rounds"].as_u64().unwrap() < 20);
     assert!(first["confirmation"]["e_value"].as_f64().unwrap() >= 40.0);
 
@@ -2185,4 +2233,81 @@ fn board_health_gate_blocks_missing_figures() {
         .assert()
         .failure()
         .stderr(contains("invalid health file"));
+}
+
+#[test]
+fn compare_history_finds_a_temporary_regression_and_gates_the_whole_series() {
+    let d = tempdir().unwrap();
+    let save = |label: &str, ms: f64, n: usize, looks: &[usize]| {
+        let path = d.path().join(label);
+        let report = json!({"schema":"superfine/3","kind":"race","data":{
+            "label":label,"rounds":n,"planned_looks":looks,"platform":["os","arch"],"warmup":1,
+            "commands":[{"command":"steady","samples":vec![json!({"ms":1.,"cpu_ms":0.1});n]},
+                        {"command":"work","samples":vec![json!({"ms":ms,"cpu_ms":0.1});n]}]}});
+        fs::write(&path, report.to_string()).unwrap();
+        path
+    };
+    let base = save("base", 10., 20, &[20]);
+    let fast = save("fast", 8., 20, &[20]);
+    let slow = save("slow", 12., 20, &[20]);
+    let fixed = save("fixed", 9., 20, &[20]);
+    let run = || {
+        let mut c = sf();
+        c.arg("compare").args([&base, &fast, &slow, &fixed]);
+        c
+    };
+    let data = report(run().arg("--json"));
+    assert_eq!(data["revisions"], json!(["fast", "slow", "fixed"]));
+    assert_eq!(data["first_regression"], 2);
+    assert_eq!(data["blocked"], true);
+    assert_eq!(data["commands"][0]["first_regression"], Value::Null);
+    let work = &data["commands"][1];
+    assert_eq!(work["first_regression"], 2);
+    assert_eq!(work["history"][1]["verdict"], "slower");
+    assert_eq!(work["history"][2]["verdict"], "faster");
+    assert_eq!(work["history"][2]["after_ms"], 9.);
+    run()
+        .arg("--fail-on-regression")
+        .assert()
+        .failure()
+        .stdout(contains("First regression: #2 (slow)"));
+    sf().arg("compare")
+        .args([&base, &fast, &fixed])
+        .arg("--fail-on-regression")
+        .assert()
+        .success();
+    // Two commands: 2/256 fits the pair budget (0.0125), not the series (0.00625).
+    let sparse = save("sparse", 12., 8, &[8]);
+    let pair = report(sf().args(["compare", "--json"]).args([&base, &sparse]));
+    assert_eq!(pair["commands"][1]["verdict"], "slower");
+    let series = report(
+        sf().args(["compare", "--json"])
+            .args([&base, &sparse, &fixed]),
+    );
+    assert_eq!(
+        series["commands"][1]["history"][0]["verdict"],
+        "inconclusive"
+    );
+    assert_eq!(series["first_regression"], Value::Null);
+    assert_eq!(series["blocked"], true);
+    let budget = save("budget", 12., 20, &[12, 24]);
+    sf().arg("compare")
+        .args([&base, &fast, &budget])
+        .arg("--fail-on-regression")
+        .assert()
+        .failure()
+        .stderr(contains("inconclusive"));
+    let wrong = save("wrong", 10., 20, &[20]);
+    let mut invalid: Value = serde_json::from_slice(&fs::read(&wrong).unwrap()).unwrap();
+    invalid["data"]["warmup"] = json!(2);
+    fs::write(&wrong, invalid.to_string()).unwrap();
+    let dest = d.path().join("output");
+    sf().arg("compare")
+        .args([&base, &fast, &wrong])
+        .arg("--save")
+        .arg(&dest)
+        .assert()
+        .failure()
+        .stderr(contains("must match"));
+    assert!(!dest.exists());
 }

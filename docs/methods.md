@@ -15,6 +15,7 @@ superfine race --min-runs 12 --max-runs 96 --precision 5 --budget-ms 5000 'git s
 - **Preflight.** `--check` compares up to 8 MiB of stdout byte for byte in separate unmeasured executions. It does not check stderr, artifacts or side effects. An empty output match does not establish semantic equivalence. Benchmarks repeat commands: use safe, idempotent workloads.
 - **First run.** One excluded warmup per command is the default. `first_warmup_ms` is the first such invocation, not a claim that the OS cache was cold. Set `-w 0` to skip warmup. Any preflight runs first.
 - **Stopping.** `-r N` fixes the sample count (1–1,000). Otherwise, planned checks double from the minimum through the maximum: by default 12, 24, 48, 96. A precision stop requires both median interval endpoints to lie within the requested relative distance of the median for **every** command. This is not a precision guarantee on their difference. The time budget applies after the minimum, between full rounds. It doesn't kill commands. An unscheduled budget stop suppresses intervals and verdicts.
+- **Spread.** `MAD` (`data.commands[].mad_ms`) is the median absolute distance from the wall-time median, in milliseconds, without rescaling. A small MAD means typical runs cluster together; check p95 and p99 for occasional stalls. It is not a confidence interval.
 - **Tails.** Median is the midpoint of the two center observations for even samples. p90, p95 and p99 use nearest rank. Below 100 observations the report sets `sparse_tail`; even 100 is a thin basis for p99. Keep outliers visible.
 
 ### What the interval means
@@ -37,6 +38,16 @@ superfine compare before.json after.json --noise-pct 3 --fail-on-regression
 ```
 
 Separate files are **not** paired. The comparison recomputes median intervals from the raw observations, divides the opposing endpoints, and accounts for both files, all commands and planned looks. Platform family, architecture, command order and warmup must match. These checks cannot establish identical hardware or input. The optional gate exits nonzero on either slower **or inconclusive** results.
+
+For a history, pass up to 64 candidate reports in chronological order. Each is compared with the same baseline, never with its predecessor. Use a fixed workload and a distinct `--label` or `--git` for each run.
+
+```sh
+superfine compare base.json v1.json v2.json v3.json --fail-on-regression
+```
+
+`First regression: #2` identifies the second candidate (`v2.json`), not necessarily the commit that caused the slowdown. `--fail-on-regression` checks the **entire** history, even if a later build recovered. The baseline uses 2.5% error probability once. The candidates share the remaining 2.5% equally, so a history can be inconclusive where an isolated pair is decisive.
+
+With multiple candidates, JSON `data.revisions` lists labels in argument order (null if absent). `commands[].history` follows that order. `first_regression` is the first 1-based candidate number with a supported slowdown, per command and overall, or null. `blocked` includes uncertain results as well. Two-file comparisons retain their original JSON format.
 
 ## Group inputs without a shell
 
@@ -103,7 +114,9 @@ The first value of each `--param` is the baseline. An empty value drops the argu
 - `--engine halving` (default) measures all combinations, up to 256, drops the slower half and doubles the rounds. The last survivor wins; a dropped candidate never returns. `--engine rustuna` proposes `--trials` candidates and suits larger spaces. It can miss the best combination. `--engine optuna` is kept as a compatibility alias and uses the same Rustuna backend.
 - `--check` rejects candidates whose stdout differs from the baseline. A candidate that fails is rejected too.
 - The winner runs `--confirm` fresh rounds against the baseline. Only `faster` counts. Otherwise the exit status is nonzero and the baseline stays.
-- The confirmation has an early look at half the rounds. The final interval is the one at α = 0.05; because the sample count is discrete it spends less than 5%, and the early look gets exactly the unused rest (union bound, 5% in total). A result that is already `faster` or `slower` at the early look ends the confirmation there, at half the cost. Otherwise all rounds run and the final interval is the same as without an early look. Where the unused rest is too small for an interval at half the rounds (for example 6 to 10, 12 and 17 rounds), there is only the final look. The report lists `planned_looks`, `alpha_per_look`, `planned_rounds`, the `rounds` actually run and `stopped` (`early` or `planned`).
+- By default, confirmation has an early look at half the rounds. The final interval is the one at α = 0.05; because the sample count is discrete it spends less than 5%, and the early look gets exactly the unused rest (union bound, 5% in total). A result that is already `faster` or `slower` at the early look ends the confirmation there, at half the cost. Otherwise all rounds run and the final interval is the same as without an early look. Where the unused rest is too small for an interval at half the rounds (for example 6 to 10, 12 and 17 rounds), there is only the final look. The report lists `planned_looks`, `alpha_per_look`, `planned_rounds`, the `rounds` actually run and `stopped` (`early` or `planned`).
+- `--sequential` instead checks after every fresh pair, up to `--confirm`. The two directions share one 5% error budget over **all** looks, not 5% per round. Each counts strict wins beyond `--noise-pct`; ties count for neither. A direction stops the run when its uniform-mixture e-value reaches 40 (eight unanimous wins suffice). Without a crossing the verdict is `inconclusive`. As with fixed runs, drift and dependence can invalidate the result.
+- In this mode `confirmation.interval_method` is `confidence-sequence`. For n pairs, let k be the smallest win count reaching 40. The 95% median bounds in `change_pct.median_ci` are the kth largest and kth smallest paired changes, or `null` if no k qualifies. These bounds invert the same two tests and remain valid at early stops. `alpha_per_look` repeats the common level for compatibility; it is not additional spending.
 - `--metric cpu` minimizes CPU time, which is steadier than wall time on a busy host.
 
 ### Many inputs, your own quality check

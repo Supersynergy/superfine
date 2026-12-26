@@ -1,10 +1,8 @@
-<p align="center">
-  <img src="docs/assets/superfine.png" width="100%" alt="Superfine 3.3 — eight streams of light meet three glass gates, one passes them all">
-</p>
+<h1 align="center">Superfine 3.5</h1>
 
 <p align="center"><strong>Benchmark commands and coding agents. Check the answers before calling a winner.</strong></p>
 <p align="center">
-  <a href="https://github.com/Supersynergy/superfine/releases/tag/v3.4.0">Download</a> &nbsp;·&nbsp;
+  <a href="https://github.com/Supersynergy/superfine/releases/latest">Download</a> &nbsp;·&nbsp;
   <a href="docs/examples/README.md">Examples</a> &nbsp;·&nbsp;
   <a href="docs/methods.md">How it works</a> &nbsp;·&nbsp;
   <a href="docs/benchmarks/README.md">Measurements</a> &nbsp;·&nbsp;
@@ -14,10 +12,10 @@
 
 ## Start with two commands
 
-Download a [release archive](https://github.com/Supersynergy/superfine/releases/tag/v3.3.1) or build with Rust 1.97+:
+Download a [release archive](https://github.com/Supersynergy/superfine/releases/latest) or build with Rust 1.101+:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.4.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.5.0 superfine
 ```
 
 Compare a direct executable with the same operation through a shell on macOS or Linux:
@@ -73,6 +71,7 @@ Twelve paired rounds per workload on one Apple Silicon host. The gains come from
 | --- | --- |
 | How long does a command take? | [`superfine 'git status --short'`](docs/reference/commands.md) |
 | Which version is faster? | [`superfine race --git -r 24 --save run.json 'git --version'`](docs/methods.md#compare-revisions) |
+| Which revision first got slower? | [`superfine compare base.json v1.json v2.json v3.json`](docs/methods.md#compare-revisions) |
 | Is the new build slower? | [`superfine compare before.json after.json --fail-on-regression`](docs/methods.md#compare-revisions) |
 | How long does a user wait inside a session? | [`superfine session --input requests.txt 'cat'`](docs/methods.md#sessions-and-http) |
 | Are the responses successful? | [`superfine http --jobs 2 -r 6 http://localhost:8080/health`](docs/methods.md#sessions-and-http) |

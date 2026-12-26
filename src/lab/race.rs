@@ -1,10 +1,10 @@
-use super::stats::{describe, verdict, Distribution};
+use super::stats::{describe, median, verdict, Distribution};
 use super::{capture, direct, emit, integer, read_file, required_number, text, words};
 use crate::quantity::{byte, millisecond};
 use anyhow::{ensure, Context, Result};
 use clap::ArgMatches;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
@@ -190,6 +190,9 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             "{:>9.3} {:>9.3} {:>9.3} {:>9.3}   {}  [ms]",
             d.median, d.p90, d.p95, d.p99, commands[i]
         )?;
+        let mut deviations: Vec<_> = samples.iter().map(|s| (s.ms - d.median).abs()).collect();
+        deviations.sort_unstable_by(f64::total_cmp);
+        let mad_ms = median(&deviations);
         let peak = samples.iter().filter_map(|s| s.rss_bytes).max();
         let cpu = describe(samples.iter().map(|s| s.cpu_ms).collect(), alpha).median;
         if let Some([l, h]) = d.median_ci {
@@ -197,7 +200,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         } else {
             message.push_str("          ");
         }
-        write!(message, "CPU {cpu:.3} ms")?;
+        write!(message, "MAD {mad_ms:.3} ms  ·  CPU {cpu:.3} ms")?;
         if let Some(b) = peak {
             write!(message, "  ·  peak {:.2} MiB", b as f64 / 1048576.)?;
         }
@@ -233,7 +236,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         };
         rows.push(
             json!({"command":commands[i],"first_warmup_ms":first[i],"wall_ms":d,
-            "cpu_ms":cpu, "peak_rss_bytes":peak,
+            "mad_ms":mad_ms, "cpu_ms":cpu, "peak_rss_bytes":peak,
             "signal":diagnosis(samples),"vs_first":paired,"samples":samples}),
         );
     }
@@ -299,54 +302,126 @@ fn load(path: &str) -> Result<Race> {
     Ok(r)
 }
 
-// No pairing across files. Intervals for both runs use a union bound over
-// both sessions, all commands and all planned adaptive checkpoints.
+impl Race {
+    fn distribution(&self, row: &Row, budget: f64) -> Distribution {
+        let alpha = budget / (self.planned_looks.len() * self.commands.len()) as f64;
+        let mut d = describe(row.samples.iter().map(|s| s.ms).collect(), alpha);
+        if !self.planned_looks.contains(&self.rounds) {
+            d.median_ci = None;
+        }
+        d
+    }
+}
+
+#[derive(Serialize)]
+struct Change {
+    after_ms: f64,
+    change_pct: f64,
+    ci_pct: Option<[f64; 2]>,
+    verdict: &'static str,
+}
+
+fn compare_medians(old: &Distribution, new: &Distribution, noise: f64) -> Change {
+    // Independent files: use opposing endpoints, not paired samples.
+    let ci_pct = old
+        .median_ci
+        .zip(new.median_ci)
+        .map(|([l, h], [u, v])| [100. * (u / h - 1.), 100. * (v / l - 1.)]);
+    Change {
+        after_ms: new.median,
+        change_pct: 100. * (new.median / old.median - 1.),
+        ci_pct,
+        verdict: verdict(ci_pct, noise),
+    }
+}
+
 pub(super) fn compare(args: &ArgMatches) -> Result<()> {
-    let a = load(text(args, "before"))?;
-    let b = load(text(args, "after"))?;
-    ensure!(
-        a.platform == b.platform
-            && a.warmup == b.warmup
-            && a.commands.len() == b.commands.len()
-            && a.commands
-                .iter()
-                .zip(&b.commands)
-                .all(|(x, y)| x.command == y.command),
-        "platform, warmup and ordered commands must match"
-    );
     let noise = required_number(args, "noise-pct", 100.)?;
-    let mut rows = Vec::<Value>::new();
+    let paths = args.get_many::<String>("after").expect("required reports");
+    let count = paths.len();
+    let base = load(text(args, "before"))?;
+    // Spend half the family budget on the shared baseline, half across revisions.
+    let reference: Vec<_> = base
+        .commands
+        .iter()
+        .map(|row| base.distribution(row, 0.025))
+        .collect();
+    let mut histories: Vec<_> = reference
+        .iter()
+        .map(|_| Vec::with_capacity(count))
+        .collect();
+    let mut labels = Vec::with_capacity(count);
     let mut message = String::new();
     let mut blocked = false;
-    for (x, y) in a.commands.iter().zip(&b.commands) {
-        let dist = |r: &Race, row: &Row| -> Distribution {
-            let mut d = describe(
-                row.samples.iter().map(|s| s.ms).collect(),
-                0.025 / (r.planned_looks.len() * r.commands.len()) as f64,
-            );
-            if !r.planned_looks.contains(&r.rounds) {
-                d.median_ci = None;
+    let mut first = None;
+    for (i, path) in paths.enumerate() {
+        let run = load(path).with_context(|| format!("candidate #{}: {path}", i + 1))?;
+        ensure!(
+            base.platform == run.platform
+                && base.warmup == run.warmup
+                && base
+                    .commands
+                    .iter()
+                    .map(|x| &x.command)
+                    .eq(run.commands.iter().map(|x| &x.command)),
+            "candidate #{}: platform, warmup and ordered commands must match",
+            i + 1
+        );
+        if count > 1 {
+            writeln!(
+                message,
+                "#{} ({}) vs baseline",
+                i + 1,
+                run.label.as_deref().unwrap_or("unlabelled")
+            )?;
+        }
+        for (j, row) in run.commands.iter().enumerate() {
+            let new = run.distribution(row, 0.025 / count as f64);
+            let change = compare_medians(&reference[j], &new, noise);
+            blocked |= matches!(change.verdict, "slower" | "inconclusive");
+            if change.verdict == "slower" {
+                first.get_or_insert(i + 1);
             }
-            d
-        };
-        let old = dist(&a, x);
-        let new = dist(&b, y);
-        let change = 100. * (new.median / old.median - 1.);
-        let ci = old
-            .median_ci
-            .zip(new.median_ci)
-            .map(|([l, h], [u, v])| [100. * (u / h - 1.), 100. * (v / l - 1.)]);
-        let decision = verdict(ci, noise);
-        blocked |= matches!(decision, "slower" | "inconclusive");
-        writeln!(message, "{change:+.2}%  {decision}   {}", x.command)?;
-        rows.push(json!({"command":x.command,"before_ms":old.median,"after_ms":new.median,"change_pct":change,"ci_pct":ci,"verdict":decision}));
+            writeln!(
+                message,
+                "{:+.2}%  {}   {}",
+                change.change_pct, change.verdict, row.command
+            )?;
+            histories[j].push(change);
+        }
+        labels.push(run.label);
     }
-    emit(
-        args,
-        "compare",
-        json!({"before":a.label,"after":b.label,"commands":rows,"noise_pct":noise}),
-        &message,
-    )?;
+    let mut rows = Vec::with_capacity(reference.len());
+    for ((row, old), history) in base.commands.iter().zip(reference).zip(histories) {
+        let mut result = if count == 1 {
+            json!(history[0])
+        } else {
+            let index = history
+                .iter()
+                .position(|c| c.verdict == "slower")
+                .map(|i| i + 1);
+            json!({"history":history,"first_regression":index})
+        };
+        result["command"] = json!(row.command);
+        result["before_ms"] = json!(old.median);
+        rows.push(result);
+    }
+    let mut data = json!({"before":base.label,"commands":rows,"noise_pct":noise});
+    if count == 1 {
+        data["after"] = json!(labels[0]);
+    } else {
+        if let Some(i) = first {
+            writeln!(
+                message,
+                "First regression: #{i} ({})",
+                labels[i - 1].as_deref().unwrap_or("unlabelled")
+            )?;
+        }
+        data["revisions"] = json!(labels);
+        data["first_regression"] = json!(first);
+        data["blocked"] = json!(blocked);
+    }
+    emit(args, "compare", data, &message)?;
     ensure!(
         !args.get_flag("fail-on-regression") || !blocked,
         "regression or inconclusive evidence"

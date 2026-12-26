@@ -54,7 +54,14 @@ fn rank(n: usize, alpha: f64) -> Option<(usize, f64)> {
     bound
 }
 
-pub fn describe(mut data: Vec<f64>, alpha: f64) -> Distribution {
+pub fn describe(data: Vec<f64>, alpha: f64) -> Distribution {
+    describe_with(data, |sorted| interval(sorted, alpha))
+}
+
+fn describe_with(
+    mut data: Vec<f64>,
+    bounds: impl FnOnce(&[f64]) -> Option<[f64; 2]>,
+) -> Distribution {
     data.sort_unstable_by(f64::total_cmp);
     Distribution {
         count: data.len(),
@@ -62,7 +69,7 @@ pub fn describe(mut data: Vec<f64>, alpha: f64) -> Distribution {
         p90: percentile(&data, 90),
         p95: percentile(&data, 95),
         p99: percentile(&data, 99),
-        median_ci: interval(&data, alpha),
+        median_ci: bounds(&data),
         sparse_tail: data.len() < 100,
     }
 }
@@ -76,51 +83,54 @@ pub fn verdict(bounds: Option<[f64; 2]>, noise: f64) -> &'static str {
     }
 }
 
-/// Exact log(C(n, k) * 2^-n) using a direct factorial sum (exact for n <= 1001).
-fn log_binom_fair(n: usize, k: usize) -> f64 {
-    let ln_fact = |m: usize| (1..=m).map(|i| (i as f64).ln()).sum::<f64>();
-    ln_fact(n) - ln_fact(k) - ln_fact(n - k) - (n as f64) * std::f64::consts::LN_2
+/// Uniform(1/2, 1) mixture e-values for 0..=n strict wins under p <= 1/2.
+/// E(n,s) = sum_{k=0}^s C(n+1,k) / ((n+1) C(n,s)). Splitting off k=s
+/// gives a positive recurrence: no factorials, logs or temporary arrays.
+/// Even E(1000,1000) fits in f64 at the CLI's round limit.
+fn e_values(n: usize) -> impl Iterator<Item = f64> {
+    (0..=n).scan(0., move |e, s| {
+        *e = (1. + s as f64 * *e) / (n + 1 - s) as f64;
+        Some(*e)
+    })
 }
 
-fn log_sum_exp(values: impl Iterator<Item = f64>) -> f64 {
-    let vals: Vec<f64> = values.collect();
-    let max = vals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if !max.is_finite() {
-        return f64::NEG_INFINITY;
-    }
-    max + vals.iter().map(|v| (v - max).exp()).sum::<f64>().ln()
+pub const SEQUENTIAL_THRESHOLD: f64 = 2.0 / 0.05;
+
+/// One running count per direction. Ties inside the noise band win neither.
+#[derive(Default)]
+pub struct Sequential {
+    rounds: usize,
+    faster: usize,
+    slower: usize,
 }
 
-/// Exact mixture-binomial e-value for H0: p <= 1/2 against H1: p ~ Uniform(1/2, 1):
-/// E_n(s) = 2 * P(Bin(n + 1, 1/2) <= s) / ((n + 1) * P(Bin(n, 1/2) == s)).
-/// Valid under arbitrary optional stopping by Ville's inequality.
-pub fn sequential_e_value(n: usize, s: usize) -> f64 {
-    if n == 0 || s > n {
-        return 1.0;
+impl Sequential {
+    pub fn observe(&mut self, delta: f64, noise: f64) -> (&'static str, f64) {
+        self.rounds += 1;
+        self.faster += usize::from(delta < -noise);
+        self.slower += usize::from(delta > noise);
+        // E increases with wins, so only the stronger direction is needed.
+        let wins = self.faster.max(self.slower);
+        let e = e_values(self.rounds).nth(wins).unwrap();
+        let decision = if e < SEQUENTIAL_THRESHOLD {
+            "inconclusive"
+        } else if self.faster > self.slower {
+            "faster"
+        } else {
+            "slower"
+        };
+        (decision, e)
     }
-    let log_pmf = log_binom_fair(n, s);
-    let log_cdf = log_sum_exp((0..=s).map(|k| log_binom_fair(n + 1, k)));
-    let log_e = std::f64::consts::LN_2 + log_cdf - ((n + 1) as f64).ln() - log_pmf;
-    log_e.exp()
 }
 
-/// Anytime-valid two-sided sequential test for paired relative changes (%).
-/// Splits alpha equally across faster (< -noise) and slower (> +noise) e-processes.
-/// Ties inside [-noise, +noise] count as 0 (conservative).
-pub fn sequential_verdict(pct_deltas: &[f64], noise: f64, alpha: f64) -> (&'static str, f64) {
-    let n = pct_deltas.len();
-    let s_fast = pct_deltas.iter().filter(|&&d| d < -noise).count();
-    let s_slow = pct_deltas.iter().filter(|&&d| d > noise).count();
-    let e_fast = sequential_e_value(n, s_fast);
-    let e_slow = sequential_e_value(n, s_slow);
-    let threshold = 2.0 / alpha;
-    if e_fast >= threshold {
-        ("faster", e_fast)
-    } else if e_slow >= threshold {
-        ("slower", e_slow)
-    } else {
-        ("inconclusive", e_fast.max(e_slow))
-    }
+/// Invert both one-sided tests at the same threshold as the stopping rule.
+/// If k strict wins suffice, the kth smallest value is the upper bound.
+pub fn describe_sequential(data: Vec<f64>) -> Distribution {
+    describe_with(data, |sorted| {
+        let n = sorted.len();
+        let k = e_values(n).position(|e| e >= SEQUENTIAL_THRESHOLD)?;
+        Some([sorted[n - k], sorted[k - 1]])
+    })
 }
 
 /// Complementary error function (Abramowitz & Stegun 7.1.26, max error < 1.5e-7).
@@ -225,6 +235,42 @@ mod tests {
         assert_eq!(verdict(Some([0.1, 0.5]), 1.), "within_noise");
         assert_eq!(verdict(Some([1.1, 2.1]), 1.), "slower");
     }
+    /// Exact log(C(n, k) * 2^-n) using a direct factorial sum (exact for n <= 1001).
+    fn log_binom_fair(n: usize, k: usize) -> f64 {
+        let ln_fact = |m: usize| (1..=m).map(|i| (i as f64).ln()).sum::<f64>();
+        ln_fact(n) - ln_fact(k) - ln_fact(n - k) - (n as f64) * std::f64::consts::LN_2
+    }
+
+    fn sequential_e_value(n: usize, s: usize) -> f64 {
+        e_values(n).nth(s).unwrap()
+    }
+
+    #[test]
+    fn sequential_matches_binomial_reference_and_inverts_the_stop_rule() {
+        for n in (1..=40).chain([100, 500, 1000]) {
+            let mut cdf = 0.;
+            let data: Vec<_> = (1..=n).map(|i| i as f64).collect();
+            let bounds = describe_sequential(data).median_ci;
+            for (s, e) in e_values(n).enumerate() {
+                cdf += log_binom_fair(n + 1, s).exp();
+                let expected = 2. * cdf / ((n + 1) as f64 * log_binom_fair(n, s).exp());
+                assert!((e / expected - 1.).abs() < 1e-9, "n={} s={}", n, s);
+                let clears = expected >= SEQUENTIAL_THRESHOLD;
+                assert_eq!(bounds.is_some_and(|[_, hi]| hi <= s as f64), clears);
+                assert_eq!(bounds.is_some_and(|[lo, _]| lo > (n - s) as f64), clears);
+            }
+        }
+        let mut test = Sequential::default();
+        for delta in [-1., 1., 0.] {
+            assert_eq!(test.observe(delta, 1.).0, "inconclusive");
+        }
+        assert_eq!(test.observe(2., 1.).1, sequential_e_value(4, 1));
+        for _ in 0..20 {
+            test.observe(2., 1.);
+        }
+        assert_eq!(test.observe(2., 1.).0, "slower");
+    }
+
     #[test]
     fn sequential_e_value_is_exact_martingale_and_controls_null_peeking() {
         assert!((sequential_e_value(0, 0) - 1.0).abs() < 1e-12);
@@ -279,7 +325,11 @@ mod tests {
             trials
         );
         // Alternative: 8/8 clear wins stop at round 8.
-        let (v, e) = sequential_verdict(&[-10.0; 8], 1.0, 0.05);
+        let mut test = Sequential::default();
+        for _ in 0..7 {
+            assert_eq!(test.observe(-10., 1.).0, "inconclusive");
+        }
+        let (v, e) = test.observe(-10., 1.);
         assert_eq!(v, "faster");
         assert!(e >= 40.0);
     }

@@ -1,6 +1,6 @@
-# Superfine 3.3
+# Superfine 3.5
 
-[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/tag/v3.3.1) · [Beispiele](examples/README.md) · [Messprotokoll](benchmarks/README.md)
+[English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/latest) · [Beispiele](examples/README.md) · [Messprotokoll](benchmarks/README.md)
 
 Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit und zeigt, ob sich die Ergebnisse trotz der Schwankungen unterscheiden. Bei Suchaufgaben legst du fest, welche Treffer enthalten sein müssen.
 
@@ -9,7 +9,7 @@ Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit
 Das passende Archiv aus dem Release entpacken und im entpackten Ordner `./superfine --version` ausführen. Alternativ aus dem Quellcode installieren:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.3.1 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.5.0 superfine
 ```
 
 ## Ein fairer Vergleich
@@ -19,6 +19,16 @@ superfine race -r 24 --check 'printf hello' 'sh -c "printf hello"'
 ```
 
 Beide Befehle geben dieselben fünf Bytes aus. Superfine prüft das vorab. Danach wechseln sich die beiden Befehle ab, damit eine Variante nicht immer zuerst startet. Eine negative Zeitdifferenz spricht für die zweite Variante. Überlappt das Intervall die Toleranzgrenze, bleibt das Urteil offen: `inconclusive`.
+
+## Welche Version wurde zuerst langsamer?
+
+Speichere auf jedem Stand denselben Lauf mit `superfine race --git -r 32 --save basis.json './mein-programm eingabe.txt'`. Verwende für die weiteren Messungen eigene Dateinamen und halte die Eingabedaten gleich.
+
+```sh
+superfine compare basis.json v1.json v2.json v3.json --fail-on-regression
+```
+
+Jede Version wird mit der Basis verglichen. `First regression: #2` heißt: Der erste belegte Rückschritt lag in `v2.json`. Auch wenn `v3.json` wieder schnell ist, schlägt die Prüfung fehl. Ein unklarer Vergleich blockiert ebenfalls, zählt aber nicht als belegter Rückschritt.
 
 ## Bessere Treffer statt nur kürzerer Laufzeit
 

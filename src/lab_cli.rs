@@ -465,10 +465,10 @@ fn lab_commands() -> Vec<Command> {
         report(
             cmd(
                 "compare",
-                "Compare the same commands across two saved race reports",
+                "Compare one baseline against up to 64 saved race reports in order",
             )
             .arg(arg("before", "Baseline JSON report"))
-            .arg(arg("after", "Candidate JSON report"))
+            .arg(arg("after", "Candidate JSON reports, oldest first").num_args(1..=64))
             .arg(opt("noise-pct", "Ignore changes inside this percent").default_value("1"))
             .arg(flag(
                 "fail-on-regression",

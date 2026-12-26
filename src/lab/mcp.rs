@@ -27,7 +27,7 @@ fn summary(file: &str) -> Result<Value> {
             "noise_pct",
             "checked_stdout",
         ],
-        Some("compare") => &["commands", "noise_pct"],
+        Some("compare") => &["commands", "noise_pct", "first_regression", "blocked"],
         Some("phases") => &["rounds", "warmup", "noise_pct", "load", "commands"],
         Some("search") => &[
             "engine",

@@ -8,7 +8,9 @@ use super::{
     phases::{load, load_note, observe, Probe},
     race::order,
     read_input, required_number,
-    stats::{describe, median, sequential_verdict, spent, verdict},
+    stats::{
+        describe, describe_sequential, median, spent, verdict, Sequential, SEQUENTIAL_THRESHOLD,
+    },
     text, watch, words, LIMIT,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -939,6 +941,8 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     if let Some(choice) = winner.as_ref().filter(|_| holdout_passed != Some(false)) {
         // Fresh rounds: the search picked this value because it looked good.
         let mut values = Vec::with_capacity(confirm);
+        let change_pct = |[a, b]: [f64; 2]| 100. * (b / a - 1.);
+        let mut test = Sequential::default();
         let mut result = None;
         for round in 0..confirm {
             let mut pair = [0f64; 2];
@@ -948,12 +952,13 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                     .context("confirmation failed")?;
             }
             values.push(pair);
-            let deltas: Vec<f64> = values.iter().map(|[a, b]| 100. * (b / a - 1.)).collect();
+            // Only materialize the full distribution at a reporting look.
+            let deltas = || values.iter().copied().map(change_pct).collect();
             if sequential {
-                let (decision, e_val) = sequential_verdict(&deltas, noise, 0.05);
+                let (decision, e_val) = test.observe(change_pct(pair), noise);
                 if values.len() == confirm || matches!(decision, "faster" | "slower") {
                     seq_e_value = Some(e_val);
-                    let change = describe(deltas, 0.05);
+                    let change = describe_sequential(deltas());
                     result = Some((change, decision));
                     break;
                 }
@@ -962,7 +967,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             let Some(&(_, alpha)) = plan.iter().find(|(at, _)| *at == values.len()) else {
                 continue;
             };
-            let change = describe(deltas, alpha);
+            let change = describe(deltas(), alpha);
             let decision = verdict(change.median_ci, noise);
             // A clear result at the early look needs no further rounds.
             if values.len() == confirm || matches!(decision, "faster" | "slower") {
@@ -1011,11 +1016,19 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             let interval = change.median_ci.map_or_else(
                 || "interval unavailable".into(),
                 |[l, h]| {
-                    let family = if plan.len() > 1 { "family " } else { "" };
-                    format!("95% {family}CI {l:+.1}..{h:+.1}%")
+                    let kind = if sequential {
+                        "confidence sequence"
+                    } else if plan.len() > 1 {
+                        "family CI"
+                    } else {
+                        "CI"
+                    };
+                    format!("95% {kind} {l:+.1}..{h:+.1}%")
                 },
             );
-            let rounds = if confirmed < confirm {
+            let rounds = if let Some(e) = seq_e_value {
+                format!("{confirmed} of {confirm} fresh rounds (sequential, e={e:.3e}, threshold {SEQUENTIAL_THRESHOLD})")
+            } else if confirmed < confirm {
                 format!("{confirmed} of {confirm} fresh rounds (clear at the early look)")
             } else {
                 format!("{confirm} fresh rounds")
@@ -1068,7 +1081,8 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         "confirmation":proof.map(|(old, new, change, decision)| json!({"rounds":confirmed,
             "method":if sequential { "e-value" } else { "fixed-early-look" },
             "e_value":seq_e_value,
-            "e_threshold":sequential.then_some(40.0),
+            "e_threshold":sequential.then_some(SEQUENTIAL_THRESHOLD),
+            "interval_method":if sequential { "confidence-sequence" } else { "planned-looks" },
             "planned_rounds":confirm,
             "planned_looks":if sequential { (1..=confirm).collect::<Vec<_>>() } else { plan.iter().map(|(at, _)| *at).collect::<Vec<_>>() },
             "alpha_per_look":if sequential { vec![0.05; confirm] } else { plan.iter().map(|(_, alpha)| *alpha).collect::<Vec<_>>() },

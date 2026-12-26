@@ -3,7 +3,9 @@ mod agent_compare;
 mod agent_tune;
 mod arena;
 mod batch;
+mod board;
 mod engines;
+mod flow;
 mod import;
 mod mcp;
 mod phases;
@@ -168,6 +170,8 @@ pub(super) fn dispatch(kind: &str, args: &ArgMatches) -> Result<()> {
         "with" => engines::with(args),
         "agent-tune" => agent_tune::run(args),
         "tournament" => tournament::run(args),
+        "simulate" => flow::run(args),
+        "board" => board::run(args),
         "import" => import::run(args),
         "score" | "tune" => quality::run(args, kind),
         "mcp" => mcp::serve(text(args, "file")),

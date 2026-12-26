@@ -412,6 +412,26 @@ fn lab_commands() -> Vec<Command> {
                 "Limit for one agent run and for one check",
             )),
         )),
+        report(
+            cmd(
+                "simulate",
+                "Replay agent workflows with measured runs and compare them; no model is called",
+            )
+            .arg(arg("flow", "JSON with named flows made of step, seq, escalate, par and retry").value_hint(ValueHint::FilePath))
+            .arg(many("runs", "Measurement rows as JSONL, as tournament writes them (repeatable)").required(true).value_hint(ValueHint::FilePath))
+            .arg(num("samples", "2000", 1, 100000, "Draws per task"))
+            .arg(num("seed", "1", 0, u64::MAX, "Same seed, same report"))
+            .arg(opt("split", "Rows to draw from").value_parser(["all", "train", "holdout"]).default_value("all"))
+            .arg(opt("volume", "Project tokens, cost, failures and hours for this many tasks"))
+            .arg(opt("stress-pct", "Make one step at a time this many percent worse")),
+        ),
+        report(
+            cmd(
+                "board",
+                "Pick a setup per task category with a verdict, then rank setups over all categories",
+            )
+            .arg(arg("suite", "JSON with categories (name, runs, baseline, objective) and optional health file").value_hint(ValueHint::FilePath)),
+        ),
         cmd(
             "import",
             "Turn results of promptfoo, Inspect, Harbor or SynergyCoder into rows for agent-tune",

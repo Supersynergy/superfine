@@ -14,7 +14,7 @@ pub(super) struct Usage {
     pub broken: bool,
 }
 
-/// Reads `claude -p --output-format json|stream-json`, `codex exec --json` and
+/// Reads `claude -p --output-format json|stream-json`, `codex exec --json`, `syc --json` and
 /// `{"superfine":{"total_tokens":1,"cost_usd":0.1}}` from any other program.
 pub(super) fn parse(stdout: &str) -> Usage {
     let mut usage = Usage::default();
@@ -66,6 +66,21 @@ fn read(v: &Value, out: &mut Usage) {
             out.requests = Some(out.requests.unwrap_or(0) + 1);
         }
         Some("turn.failed") => out.broken = true,
+        // SynergyCoder: input excludes cache hits, one `agent_done` per agent run, no price.
+        Some("agent_done") => {
+            let u = &v["totalUsage"];
+            let n = |key: &str| u[key].as_u64().unwrap_or(0);
+            let (read, write, output) = (n("cacheRead"), n("cacheWrite"), n("outputTokens"));
+            out.cache_read += read;
+            out.cache_write += write;
+            out.output_tokens += output;
+            if let Some(input) = u["inputTokens"].as_u64() {
+                out.total_tokens =
+                    Some(out.total_tokens.unwrap_or(0) + input + read + write + output);
+            }
+            out.requests = Some(out.requests.unwrap_or(0) + v["totalTurns"].as_u64().unwrap_or(0));
+        }
+        Some("tool_call_start") => out.tool_calls += 1,
         Some("item.completed") if v["item"]["type"] == "command_execution" => out.tool_calls += 1,
         Some("assistant") => {
             let parts = v["message"]["content"].as_array();
@@ -107,5 +122,25 @@ mod tests {
         assert_eq!(parse(own).total_tokens, Some(9));
         assert_eq!(parse("plain text"), Usage::default());
         assert!(parse(r#"{"type":"result","is_error":true}"#).broken);
+    }
+
+    #[test]
+    fn reads_syc_json_lines() {
+        let syc = concat!(
+            r#"{"type":"tool_call_start","toolCallId":"a","name":"read"}"#,
+            "\n",
+            r#"{"type":"tool_call_end","toolCallId":"a"}"#,
+            "\n",
+            r#"{"type":"turn_end","usage":{"inputTokens":10,"outputTokens":5}}"#,
+            "\n",
+            r#"{"type":"agent_done","totalTurns":2,"totalUsage":{"inputTokens":10,"cacheRead":30,"cacheWrite":20,"outputTokens":5}}"#
+        );
+        let u = parse(syc);
+        assert_eq!((u.total_tokens, u.cost_usd), (Some(65), None));
+        assert_eq!((u.cache_read, u.cache_write, u.output_tokens), (30, 20, 5));
+        assert_eq!((u.tool_calls, u.requests, u.broken), (1, Some(2), false));
+        // Without input tokens the total stays unknown instead of too low.
+        let partial = r#"{"type":"agent_done","totalTurns":1,"totalUsage":{"outputTokens":5}}"#;
+        assert_eq!(parse(partial).total_tokens, None);
     }
 }

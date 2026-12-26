@@ -4,6 +4,9 @@
 - Add `--check-cmd` with `--min-pass-rate`, `--build` (once per candidate), `--metric memory` and `--max-rss-mib` to `search`.
 - `phases` reports how long the main process waited for a CPU (`queued_ms`, macOS and Linux).
 - `search --check` now runs in `--dir`, like the timed runs.
+- Add `simulate`: replay `step`, `seq`, `escalate`, `par` and `retry` workflows with measured runs, with `--volume` projections and `--stress-pct`; no model is called.
+- Add `board`: a pick and verdict per task category, a descriptive ranking over all categories and an optional health gate.
+- Read tokens, turns and tool calls from `syc --json`. It reports no price, so cost stays unknown.
 - Combine process-tree CPU time and macOS disk I/O collection into one `watch::usage()` pass per mark hit (1× `family()` + 1× `proc_pid_rusage` instead of 2×) and switch `family()` dedupe to a `HashSet` above 32 PIDs.
 - Make `phases::scan()` zero-copy on full chunks using a tiny boundary overlap buffer, stop extending/scanning/locking after all text marks are seen, tighten `contains()` to slice-based `position()`, and emit `Signal::Output` only when `--idle-ms` is active.
 - Make `optuna_shim.py`'s `__version__` lazy via PEP-562 `__getattr__` instead of eagerly importing `importlib.metadata` (cuts `import optuna` median 51.98 → 24.00 ms, RSS 24.02 → 16.31 MiB).

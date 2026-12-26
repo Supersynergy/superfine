@@ -1672,3 +1672,517 @@ fn search_builds_each_candidate_once_and_enforces_the_memory_cap() {
         .failure()
         .stderr(contains("exceeds --max-rss-mib"));
 }
+
+fn measured(config: &str, task: &str, split: &str, ok: bool, cost: f64, ms: f64) -> Value {
+    json!({"config":config,"task_id":task,"split":split,"run":1,"accepted":ok,"cost_usd":cost,"ms":ms})
+}
+
+fn lines(path: &Path, rows: &[Value]) {
+    let text: String = rows.iter().map(|r| format!("{r}\n")).collect();
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+fn simulate_replays_measured_runs_per_task() {
+    let d = tempdir().unwrap();
+    let (runs, flow, saved) = (
+        d.path().join("runs.jsonl"),
+        d.path().join("flow.json"),
+        d.path().join("report.json"),
+    );
+    lines(
+        &runs,
+        &[
+            measured("cheap", "A", "train", true, 1.0, 10.0),
+            measured("cheap", "B", "train", false, 1.0, 10.0),
+            measured("big", "A", "train", true, 10.0, 100.0),
+            measured("big", "B", "train", true, 10.0, 100.0),
+        ],
+    );
+    fs::write(
+        &flow,
+        json!({"flows":{
+            "ladder":{"escalate":[{"step":"cheap"},{"step":"big"}]},
+            "big":{"step":"big"},
+            "cheap":{"step":"cheap"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let simulate = |extra: &[&str]| {
+        let mut c = sf();
+        c.arg("simulate")
+            .arg(&flow)
+            .arg("--runs")
+            .arg(&runs)
+            .arg("--json")
+            .args(extra);
+        c
+    };
+    let data = report(
+        simulate(&["--volume", "100", "--stress-pct", "10"])
+            .arg("--save")
+            .arg(&saved),
+    );
+    assert_eq!(data["modelled"], true);
+    let by_name = |name: &str| {
+        data["flows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    let ladder = by_name("ladder");
+    assert_eq!(ladder["pass_rate"], 1.0);
+    assert_eq!(ladder["mean_cost_usd"], 6.0);
+    assert_eq!(ladder["mean_ms"], 60.0);
+    assert_eq!(ladder["mean_tokens"], Value::Null);
+    assert_eq!(ladder["volume"]["expected_failures"], 0.0);
+    assert_eq!(ladder["volume"]["total_cost_usd"], 600.0);
+    assert_eq!(by_name("cheap")["pass_rate"], 0.5);
+    assert_eq!(ladder["pareto_optimal"], true);
+    assert_eq!(by_name("big")["pareto_optimal"], false);
+    // Only the step that others cannot cover lowers the pass rate.
+    assert_eq!(ladder["stress"][0]["config"], "big");
+    assert!(ladder["stress"][0]["pass_rate_drop"].as_f64().unwrap() > 0.02);
+    assert_eq!(ladder["stress"][1]["pass_rate_drop"], 0.0);
+    let again = simulate(&["--volume", "100", "--stress-pct", "10"])
+        .assert()
+        .success();
+    let again: Value = serde_json::from_slice(&again.get_output().stdout).unwrap();
+    assert_eq!(again["data"], data);
+
+    let call = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"superfine_report","arguments":{}}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    let out = sf()
+        .arg("mcp")
+        .arg(&saved)
+        .write_stdin(call + "\n")
+        .assert()
+        .success();
+    let answer = std::str::from_utf8(&out.get_output().stdout).unwrap();
+    assert!(
+        answer.contains("ladder") && answer.contains("assumption"),
+        "{}",
+        answer
+    );
+}
+
+#[test]
+fn simulate_refuses_to_guess_missing_runs() {
+    let d = tempdir().unwrap();
+    let (runs, flow) = (d.path().join("runs.jsonl"), d.path().join("flow.json"));
+    lines(
+        &runs,
+        &[
+            measured("cheap", "A", "train", true, 1.0, 10.0),
+            measured("big", "A", "train", true, 10.0, 100.0),
+            measured("big", "B", "holdout", true, 10.0, 100.0),
+        ],
+    );
+    let check = |body: Value, extra: &[&str], needle: &str| {
+        fs::write(&flow, body.to_string()).unwrap();
+        sf().arg("simulate")
+            .arg(&flow)
+            .arg("--runs")
+            .arg(&runs)
+            .args(extra)
+            .assert()
+            .failure()
+            .stderr(contains(needle));
+    };
+    let ladder = json!({"flows":{"l":{"escalate":[{"step":"cheap"},{"step":"big"}]}}});
+    check(ladder, &[], "has no run for task 'B'");
+    let twice = json!({"flows":{"r":{"retry":{"times":2,"node":{"step":"cheap"}}}}});
+    check(twice, &["--split", "train"], "at least two measured runs");
+    let same =
+        json!({"flows":{"p":{"par":{"need":"any","of":[{"step":"cheap"},{"step":"cheap"}]}}}});
+    check(same, &["--split", "train"], "at least two measured runs");
+    check(
+        json!({"flows":{"g":{"step":"ghost"}}}),
+        &[],
+        "no runs for config 'ghost'",
+    );
+    check(json!({"flows":{"e":{"seq":[]}}}), &[], "at least one step");
+}
+
+#[test]
+fn board_never_picks_a_blocked_setup() {
+    let d = tempdir().unwrap();
+    for (file, tasks) in [("parallel.jsonl", "p"), ("umbau.jsonl", "u")] {
+        let mut rows = Vec::new();
+        for (split, n) in [("train", 2), ("holdout", 8)] {
+            for i in 0..n {
+                let task = format!("{tasks}-{split}-{i}");
+                for (config, cost, tokens) in
+                    [("base", 4.0, 400), ("lean", 2.0, 200), ("shady", 1.0, 100)]
+                {
+                    let mut row = measured(config, &task, split, true, cost, cost * 10.0);
+                    row["total_tokens"] = json!(tokens);
+                    rows.push(row);
+                }
+            }
+        }
+        lines(&d.path().join(file), &rows);
+    }
+    fs::write(
+        d.path().join("health.json"),
+        json!({"max_idle_days":90,"allowed_licenses":["MIT"],"configs":{
+            "base":{"archived":false,"license":"MIT","days_since_push":1},
+            "lean":{"archived":false,"license":"MIT","days_since_push":1},
+            "shady":{"license":"MIT","days_since_push":1,"archived":true}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let suite = d.path().join("suite.json");
+    let write = |health: bool| {
+        let mut body = json!({"categories":[
+            {"name":"parallel","runs":"parallel.jsonl","baseline":"base"},
+            {"name":"umbau","runs":"umbau.jsonl","baseline":"base"}
+        ]});
+        if health {
+            body["health"] = json!("health.json");
+        }
+        fs::write(&suite, body.to_string()).unwrap();
+    };
+    write(false);
+    let open = report(sf().arg("board").arg(&suite).arg("--json"));
+    assert_eq!(open["categories"][0]["pick"], "shady");
+    assert_eq!(open["overall"][0]["config"], "shady");
+
+    write(true);
+    let data = report(sf().arg("board").arg(&suite).arg("--json"));
+    for category in data["categories"].as_array().unwrap() {
+        assert_eq!(category["pick"], "lean");
+        assert_eq!(category["verdict"], "improved");
+        assert_eq!(category["evidence"], "holdout");
+    }
+    assert_eq!(data["blocked"]["shady"], json!(["archived"]));
+    assert_eq!(data["overall"][0]["config"], "lean");
+    assert_eq!(data["overall"][0]["times_the_best"], 1.0);
+    assert!(data["overall"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["config"] != "shady"));
+}
+
+fn simulated(rows: &[Value], flows: Value, extra: &[&str]) -> Value {
+    let d = tempdir().unwrap();
+    let (runs, flow) = (d.path().join("runs.jsonl"), d.path().join("flow.json"));
+    lines(&runs, rows);
+    fs::write(&flow, json!({ "flows": flows }).to_string()).unwrap();
+    let data = report(
+        sf().arg("simulate")
+            .arg(&flow)
+            .arg("--runs")
+            .arg(&runs)
+            .arg("--json")
+            .args(extra),
+    );
+    data
+}
+
+fn flow_named<'a>(data: &'a Value, name: &str) -> &'a Value {
+    data["flows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == name)
+        .unwrap()
+}
+
+#[test]
+fn simulate_composes_seq_par_and_retry() {
+    let mut rows = Vec::new();
+    for run in [1, 2] {
+        for (config, ok, cost, ms) in [("a", true, 2.0, 20.0), ("b", false, 3.0, 30.0)] {
+            let mut row = measured(config, "T", "train", ok, cost, ms);
+            row["run"] = json!(run);
+            rows.push(row);
+        }
+    }
+    let (a, b) = (json!({"step":"a"}), json!({"step":"b"}));
+    let data = simulated(
+        &rows,
+        json!({
+            "ab": {"seq":[a.clone(), b.clone()]},
+            "ba": {"seq":[b.clone(), a.clone()]},
+            "all": {"par":{"need":"all","of":[a.clone(), b.clone()]}},
+            "any": {"par":{"need":"any","of":[a.clone(), b.clone()]}},
+            "bbb": {"retry":{"times":3,"node":b}},
+            "aaa": {"retry":{"times":3,"node":a}},
+        }),
+        &[],
+    );
+    for (name, pass, cost, ms) in [
+        ("ab", 0.0, 5.0, 50.0),
+        ("ba", 0.0, 3.0, 30.0),
+        ("all", 0.0, 5.0, 30.0),
+        ("any", 1.0, 5.0, 20.0),
+        ("bbb", 0.0, 9.0, 90.0),
+        ("aaa", 1.0, 2.0, 20.0),
+    ] {
+        let f = flow_named(&data, name);
+        assert_eq!(f["pass_rate"], pass, "{}", name);
+        assert_eq!(f["mean_cost_usd"], cost, "{}", name);
+        assert_eq!(f["mean_ms"], ms, "{}", name);
+    }
+}
+
+#[test]
+fn simulate_keeps_unknown_figures_and_splits_apart() {
+    let mut done = measured("c", "T", "train", true, 1.0, 10.0);
+    done["total_tokens"] = json!(100);
+    let mut broke = measured("c", "T", "train", false, 1.0, 10.0);
+    broke["run"] = json!(2);
+    let mut free = measured("free", "T", "train", true, 0.0, 1000.0);
+    free.as_object_mut().unwrap().remove("cost_usd");
+    let rows = [
+        done,
+        broke,
+        free,
+        measured("c", "U", "holdout", true, 5.0, 50.0),
+    ];
+    let data = simulated(&rows, json!({"c":{"step":"c"}}), &["--split", "train"]);
+    assert_eq!(data["tasks"], 1);
+    assert_eq!(data["imputed_figures"], 1);
+    assert_eq!(flow_named(&data, "c")["mean_tokens"], 100.0);
+    let held = simulated(&rows, json!({"c":{"step":"c"}}), &["--split", "holdout"]);
+    assert_eq!(flow_named(&held, "c")["mean_cost_usd"], 5.0);
+    // Time is never reported as spend.
+    let timed = simulated(
+        &rows,
+        json!({"f":{"step":"free"}}),
+        &["--stress-pct", "10", "--split", "train"],
+    );
+    let effect = &flow_named(&timed, "f")["stress"][0];
+    assert_eq!(effect["spend_metric"], Value::Null);
+    assert_eq!(effect["spend_per_success_change_pct"], Value::Null);
+    assert!((effect["mean_ms_change_pct"].as_f64().unwrap() - 10.0).abs() < 1e-9);
+}
+
+fn scored(config: &str, task: &str, split: &str, ok: bool, tokens: u32) -> Value {
+    let mut row = measured(config, task, split, ok, 1.0, 10.0);
+    row["total_tokens"] = json!(tokens);
+    row
+}
+
+/// `good` solves everything cheaply, `base` solves everything, on 3 training and 8 holdout tasks.
+fn board_rows(holdout_ok: bool) -> Vec<Value> {
+    let mut rows = Vec::new();
+    for (split, n) in [("train", 3), ("holdout", 8)] {
+        for i in 0..n {
+            let task = format!("{split}-{i}");
+            rows.push(scored("base", &task, split, true, 400));
+            let ok = holdout_ok || split == "train";
+            rows.push(scored("good", &task, split, ok, 100));
+        }
+    }
+    rows
+}
+
+fn board_of(categories: &[(&str, Vec<Value>)], extra: Value) -> Value {
+    let d = tempdir().unwrap();
+    let mut list = Vec::new();
+    for (name, rows) in categories {
+        lines(&d.path().join(format!("{name}.jsonl")), rows);
+        let mut entry = json!({"name":name,"runs":format!("{name}.jsonl"),"baseline":"base"});
+        for (key, value) in extra.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        list.push(entry);
+    }
+    let suite = d.path().join("suite.json");
+    fs::write(&suite, json!({ "categories": list }).to_string()).unwrap();
+    let data = report(sf().arg("board").arg(&suite).arg("--json"));
+    data
+}
+
+#[test]
+fn board_reports_a_pick_that_fails_the_holdout() {
+    let data = board_of(&[("c", board_rows(false))], json!({"min_pass_rate":0.9}));
+    assert_eq!(data["categories"][0]["pick"], "good");
+    assert_eq!(data["categories"][0]["verdict"], "fails holdout");
+
+    // The pick stopped halfway and failed what it did run: say so, not "never ran".
+    let mut rows = board_rows(true);
+    for i in 0..3 {
+        rows.push(scored("cheap", &format!("train-{i}"), "train", true, 50));
+    }
+    for i in 0..4 {
+        rows.push(scored(
+            "cheap",
+            &format!("holdout-{i}"),
+            "holdout",
+            false,
+            50,
+        ));
+    }
+    let category = &board_of(&[("c", rows)], json!({}))["categories"][0];
+    assert_eq!(category["pick"], "cheap");
+    assert_eq!(category["verdict"], "holdout incomplete");
+    assert_eq!(category["holdout_runs"], json!({"ran":4,"passed":0}));
+}
+
+fn board_error(rows: &[Value], health: Option<Value>, needle: &str) {
+    let d = tempdir().unwrap();
+    lines(&d.path().join("c.jsonl"), rows);
+    let mut suite = json!({"categories":[{"name":"c","runs":"c.jsonl","baseline":"base"}]});
+    if let Some(health) = health {
+        fs::write(d.path().join("health.json"), health.to_string()).unwrap();
+        suite["health"] = json!("health.json");
+    }
+    fs::write(d.path().join("suite.json"), suite.to_string()).unwrap();
+    sf().arg("board")
+        .arg(d.path().join("suite.json"))
+        .assert()
+        .failure()
+        .stderr(contains(needle));
+}
+
+#[test]
+fn board_ranks_around_partial_setups_and_keeps_names_apart() {
+    let mut rows = board_rows(true);
+    for i in 0..3 {
+        rows.push(scored("weak", &format!("train-{i}"), "train", false, 9000));
+    }
+    // Stopped after a single task, as a tournament knockout leaves it.
+    rows.push(scored("partial", "train-0", "train", true, 50));
+    let data = board_of(&[("c", rows.clone())], json!({}));
+    let category = &data["categories"][0];
+    assert_eq!(category["pick"], "good");
+    assert_eq!(category["verdict"], "improved");
+    assert_eq!(category["incomplete"], json!(["partial"]));
+    assert_eq!(data["shared_tasks"], json!([3]));
+    let order: Vec<&str> = data["overall"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["config"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["good", "base", "weak"]);
+
+    // The same name with another model is another setup.
+    let mut other = board_rows(true);
+    for row in other.iter_mut().filter(|r| r["config"] == "good") {
+        row["model"] = json!("bigger");
+    }
+    let data = board_of(&[("c", rows), ("d", other)], json!({}));
+    assert_eq!(data["mixed_setups"], json!(["good"]));
+    assert!(data["overall"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["config"] != "good"));
+}
+
+#[test]
+fn board_refuses_rows_that_would_tilt_the_comparison() {
+    let stray = |config: &str, split: &str| {
+        let mut rows = board_rows(true);
+        rows.push(scored(config, "extra", split, true, 100));
+        rows
+    };
+    for split in ["train", "holdout"] {
+        board_error(
+            &stray("good", split),
+            None,
+            &format!("baseline 'base' never ran {split} task 'extra'"),
+        );
+        board_error(
+            &stray("base", split),
+            None,
+            &format!("only 'base' ran {split} task 'extra'"),
+        );
+    }
+    // A baseline that skipped the failures must not hide them.
+    let mut short = board_rows(false);
+    short.retain(|r| !(r["config"] == "base" && r["task_id"] == "holdout-7"));
+    board_error(&short, None, "never ran holdout task 'holdout-7'");
+
+    // Blocking the baseline must not switch any of these guards off.
+    let health = json!({"configs":{"base":{"archived":true},"good":{"archived":false}}});
+    board_error(
+        &stray("base", "holdout"),
+        Some(health.clone()),
+        "only 'base' ran holdout task 'extra'",
+    );
+    let mut stopped = board_rows(true);
+    stopped.retain(|r| !(r["config"] == "good" && r["task_id"] == "holdout-7"));
+    board_error(
+        &stopped,
+        Some(health.clone()),
+        "only 'base' ran holdout task 'holdout-7'",
+    );
+    let mut unpriced = board_rows(true);
+    let row = unpriced
+        .iter_mut()
+        .find(|r| r["config"] == "base" && r["task_id"] == "holdout-0")
+        .unwrap();
+    row.as_object_mut().unwrap().remove("total_tokens");
+    board_error(&unpriced, Some(health.clone()), "needs total_tokens");
+
+    let d = tempdir().unwrap();
+    lines(&d.path().join("c.jsonl"), &board_rows(true));
+    fs::write(d.path().join("health.json"), health.to_string()).unwrap();
+    let suite = d.path().join("suite.json");
+    fs::write(
+        &suite,
+        json!({"health":"health.json","categories":[{"name":"c","runs":"c.jsonl","baseline":"base"}]})
+            .to_string(),
+    )
+    .unwrap();
+    let data = report(sf().arg("board").arg(&suite).arg("--json"));
+    assert_eq!(data["categories"][0]["pick"], "good");
+    assert_eq!(data["categories"][0]["verdict"], "improved");
+}
+
+#[test]
+fn board_health_gate_blocks_missing_figures() {
+    let d = tempdir().unwrap();
+    lines(&d.path().join("c.jsonl"), &board_rows(true));
+    let suite = d.path().join("suite.json");
+    fs::write(
+        &suite,
+        json!({"health":"health.json","categories":[{"name":"c","runs":"c.jsonl","baseline":"base"}]})
+            .to_string(),
+    )
+    .unwrap();
+    let health = |good: Value| {
+        fs::write(
+            d.path().join("health.json"),
+            json!({"max_idle_days":30,"allowed_licenses":["MIT"],"configs":{
+                "base":{"archived":false,"license":"MIT","days_since_push":1},
+                "good":good
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let mut c = sf();
+        c.arg("board").arg(&suite).arg("--json");
+        c
+    };
+    let data = report(&mut health(
+        json!({"archived":false,"license":"GPL-3.0","days_since_push":90}),
+    ));
+    assert_eq!(
+        data["blocked"]["good"],
+        json!(["license GPL-3.0 not allowed", "idle 90 days"])
+    );
+    assert_eq!(data["categories"][0]["pick"], "base");
+    health(json!({"license":"MIT","days_since_push":1}))
+        .assert()
+        .failure()
+        .stderr(contains("invalid health file"));
+}

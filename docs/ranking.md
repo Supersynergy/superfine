@@ -155,7 +155,7 @@ Keep checks outside `dir`, or the agent can read and edit them. The plan runs co
 
 The exit status is 0 only for a new champion.
 
-Superfine reads time itself. Tokens and cost come from `claude -p --output-format json` (or `stream-json --verbose`), from `codex exec --json`, or from any program that prints `{"superfine":{"total_tokens":1200,"cost_usd":0.01}}`. Codex reports no price.
+Superfine reads time itself. Tokens and cost come from `claude -p --output-format json` (or `stream-json --verbose`), from `codex exec --json`, from `syc --json` (tokens only), or from any program that prints `{"superfine":{"total_tokens":1200,"cost_usd":0.01}}`. Codex reports no price.
 
 Every finished run is appended to `--out`. After Ctrl-C, a crash, `--max-runs` or `--budget-usd`, the same command continues where it stopped. The budget is checked before each run, so the runs already started can exceed it. Three broken runs in a row, for example during an outage or at a rate limit, stop the tournament without being recorded. `--jobs` runs several at once but inflates their time.
 
@@ -171,6 +171,57 @@ superfine tournament docs/examples/autolearn/plan.json -o runs.jsonl \
 `--learn` stores the champion. The next tournament defends it, whatever baseline the plan names. All generations of one call share a 5% error budget, so more generations need more holdout tasks. Separate calls do not know of each other: once you have tested many ideas on one holdout, add fresh tasks.
 
 The proposal request also carries `archive`, the summaries of earlier generations (baseline, finalist, accepted, changes), so a proposer can build on more than the last champion. `--patience N` stops generations after N without a new champion and reports `stopped: "plateau"`. The report adds `generations_run`, `archive` and a yield ledger: `tokens_spent`, `accepted_changes` and `tokens_per_accepted` (tokens per accepted, holdout-backed improvement). For an archive with softmax parent selection, a slower strategy timescale and a rotating holdout, use the Loop-RSI loop in the autolearn skill with the tournament as evaluator.
+
+## Simulate workflows before paying for them
+
+`simulate` replays workflows with runs you have already measured. No model is called, so comparing ten escalation orders costs nothing.
+
+```sh
+superfine simulate flow.json --runs runs.jsonl --split train --volume 500 --stress-pct 10
+```
+
+```json
+{"flows": {
+  "lean-then-strong": {"escalate": [{"step": "lean"}, {"step": "strong"}]},
+  "two-tries": {"retry": {"times": 2, "node": {"step": "lean"}}},
+  "both": {"par": {"need": "any", "of": [{"step": "lean"}, {"step": "strong"}]}}
+}}
+```
+
+A `step` names a `config` in the rows. `seq` stops at the first failure, `escalate` at the first success, `par` pays every branch in full. Draws are made per task, so a hard task stays hard in every step, and `--seed` makes the report repeatable.
+
+Each flow gets its pass rate, tokens and cost per success, median and p95 time and a Pareto mark. `--volume` projects totals for that many tasks. `--stress-pct` makes one step at a time less reliable, slower and more expensive, and lists the one that matters most first: by lost pass rate, then by cost (or tokens) per success, then time.
+
+It stops with an error when a step has no run for a task, or when a flow runs a config twice per task and there is only one measured run. It cannot know what a failed attempt left in the directory. Treat the winner as a suggestion and measure it for real.
+
+## Compare across task categories
+
+`board` answers which setup to use for which kind of task.
+
+```sh
+superfine board suite.json
+```
+
+```json
+{
+  "health": "health.json",
+  "categories": [
+    {"name": "bugfix", "runs": "bugfix.jsonl", "baseline": "current"},
+    {"name": "refactor", "runs": "refactor.jsonl", "baseline": "current", "objective": "cost"}
+  ]
+}
+```
+
+Each category picks on its training tasks and judges the pick against the baseline on the holdout, as `agent-tune` does. `objective` defaults to `tokens`. A category is judged on every task its setups ran. The baseline must have run them all, and no task may come from a single setup, otherwise `board` stops instead of guessing. A blocked setup is never picked and its rows never count. A blocked baseline is the exception: it stays the reference and meets the same rules and checks as any other. Setups that ran only some training tasks, for example after a tournament knocked them out, are listed as incomplete. A pick that misses `min_pass_rate` on the holdout `fails holdout`. A pick that ran only part of the holdout reads `holdout incomplete`, with the runs it passed. The overall table ranks setups that ran every training task in every category under one setup, first by their worst pass rate, then by how many times the best figure they need. It is descriptive, not a verdict.
+
+The optional health file keeps tools you should not adopt from being picked:
+
+```json
+{"max_idle_days": 90, "allowed_licenses": ["MIT", "Apache-2.0"],
+ "configs": {"lean": {"license": "MIT", "days_since_push": 2, "archived": false}}}
+```
+
+Every entry states `archived`. A setup without an entry, or without a figure a gate needs, is blocked.
 
 ## Results of other harnesses
 

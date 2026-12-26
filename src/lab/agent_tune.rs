@@ -207,7 +207,7 @@ impl Constraints {
     }
 }
 
-fn validate_obs(o: &Observation) -> Result<()> {
+pub(super) fn validate_obs(o: &Observation) -> Result<()> {
     ensure!(!o.config.trim().is_empty(), "empty config name");
     ensure!(!o.task_id.trim().is_empty(), "empty task_id");
     ensure!(
@@ -234,7 +234,7 @@ fn validate_obs(o: &Observation) -> Result<()> {
 }
 
 /// One name must mean one setup, in training and holdout alike.
-fn check_provenance(observations: &[Observation]) -> Result<()> {
+pub(super) fn check_provenance(observations: &[Observation]) -> Result<()> {
     let mut setups = BTreeMap::new();
     for o in observations {
         let setup = (&o.model, &o.prompt_hash);

@@ -79,6 +79,8 @@ Twelve paired rounds per workload on one Apple Silicon host. The gains come from
 | Where does a process or agent lose time before it acts? | [`superfine phases -r 5 --tree 'git status --short'`](docs/methods.md#phases-of-a-process) |
 | Which options make it faster? | [`superfine search --param 'j=1,4' 'rg -j {j} fn src'`](docs/methods.md#search-for-faster-options) |
 | Which agent setup is better on my tasks? | [`superfine tournament plan.json -o runs.jsonl`](docs/ranking.md#tournaments) |
+| Which order of agents pays off, judged from runs I have? | [`superfine simulate flow.json --runs runs.jsonl`](docs/ranking.md#simulate-workflows-before-paying-for-them) |
+| Which setup for which kind of task? | [`superfine board suite.json`](docs/ranking.md#compare-across-task-categories) |
 | Which endpoint is faster? | [`superfine http -r 12 --warmup 1 --compressed https://a.example/ https://b.example/`](docs/methods.md#sessions-and-http) |
 | Can a long run resume after a failure? | [`superfine sweep --to 20 --key demo-v1 --out trials.jsonl 'echo {n}'`](docs/methods.md#resumable-sweeps) |
 | Can my agent inspect a report? | [`superfine mcp run.json`](docs/methods.md#reports-and-agents) |

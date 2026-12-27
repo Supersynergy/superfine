@@ -81,6 +81,14 @@ superfine agent-tune docs/examples/agent-runs.jsonl
 superfine agent-tune docs/examples/agent-runs.jsonl --objective cost --max-p95-ms 60000 --json
 ```
 
+If a fast answer can still miss the goal, require explicit boolean checks:
+
+```sh
+superfine agent-tune docs/examples/outcomes.jsonl --manifest --goal-check reflection --json
+```
+
+`--goal-check NAME` is repeatable. `--will-hierarchy` requires `metawill`, `priority`, `outcome` and `boundaries`; `--manifest` also requires `action` and `proof`. Supply a `checks` object on every row in these modes. A missing required key or duplicate check name is an input error; a false value vetoes the run, and a true value never overrides `accepted: false`. The pass rate must be 1. `constraints.failed_checks` counts false checks by split, configuration and name, including nonselected configurations. Check labels are supplied by the caller, not inferred from the response.
+
 One JSON object per line, one per finished run:
 
 ```json

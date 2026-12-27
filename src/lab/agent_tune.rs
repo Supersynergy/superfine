@@ -843,6 +843,33 @@ pub(super) fn run_eval_with(
     })
 }
 
+fn unique_checks<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, bool>, D::Error> {
+    struct Checks;
+    impl<'de> serde::de::Visitor<'de> for Checks {
+        type Value = BTreeMap<String, bool>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object of unique boolean checks")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(
+            self,
+            mut map: M,
+        ) -> Result<Self::Value, M::Error> {
+            let mut seen = BTreeMap::new();
+            while let Some((name, value)) = map.next_entry::<String, bool>()? {
+                if seen.insert(name, value).is_some() {
+                    return Err(serde::de::Error::custom("duplicate check name"));
+                }
+            }
+            Ok(seen)
+        }
+    }
+    deserializer.deserialize_map(Checks)
+}
+
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let raw = read_input(text(args, "file"))?;
     let objective = Objective::parse(text(args, "objective"))?;
@@ -861,12 +888,63 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         }),
         None => None,
     };
+    let mut checks: BTreeSet<&str> = args
+        .get_many::<String>("goal-check")
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    if args.get_flag("will-hierarchy") || args.get_flag("manifest") {
+        checks.extend(["metawill", "priority", "outcome", "boundaries"]);
+    }
+    if args.get_flag("manifest") {
+        checks.extend(["action", "proof"]);
+    }
+    ensure!(
+        checks.iter().all(|s| !s.trim().is_empty()),
+        "empty --goal-check"
+    );
+    ensure!(
+        checks.is_empty() || constraints.min_pass_rate == 1.0,
+        "goal checks require --min-pass-rate 1"
+    );
+    #[derive(Deserialize)]
+    struct CheckedRun {
+        #[serde(deserialize_with = "unique_checks")]
+        checks: BTreeMap<String, bool>,
+        #[serde(flatten)]
+        observation: Observation,
+    }
+    type Failures<'a> = BTreeMap<String, BTreeMap<String, BTreeMap<&'a str, usize>>>;
+    let mut failures = Failures::new();
     let observations: Vec<Observation> = raw
         .lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
         .map(|(i, line)| {
-            serde_json::from_str::<Observation>(line).with_context(|| format!("line {}", i + 1))
+            if checks.is_empty() {
+                return serde_json::from_str::<Observation>(line)
+                    .with_context(|| format!("line {}", i + 1));
+            }
+            let mut row: CheckedRun = serde_json::from_str(line)
+                .with_context(|| format!("line {}: expected boolean checks", i + 1))?;
+            for key in &checks {
+                let passed = row
+                    .checks
+                    .get(*key)
+                    .with_context(|| format!("line {}: missing check {key}", i + 1))?;
+                if !passed {
+                    row.observation.accepted = false;
+                    *failures
+                        .entry(row.observation.split.clone())
+                        .or_default()
+                        .entry(row.observation.config.clone())
+                        .or_default()
+                        .entry(key)
+                        .or_default() += 1;
+                }
+            }
+            Ok(row.observation)
         })
         .collect::<Result<Vec<_>>>()?;
     ensure!(!observations.is_empty(), "empty observations file");
@@ -897,6 +975,16 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             "not accepted"
         }
     )?;
+    for (split, configs) in &failures {
+        for (config, counts) in configs {
+            for (key, n) in counts {
+                writeln!(
+                    message,
+                    "failed check: {split} / {config} / {key} ({n} runs)"
+                )?;
+            }
+        }
+    }
     if let Some(c) = &comparison {
         message.push_str(&c.describe()?);
     } else if let Some(b) = baseline.filter(|b| selected.as_deref() == Some(b.config)) {
@@ -934,6 +1022,8 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             "amortization": amortization,
             "constraints": {
                 "min_pass_rate": constraints.min_pass_rate,
+                "goal_checks": checks,
+                "failed_checks": failures,
                 "min_score": constraints.min_score,
                 "max_p50_ms": constraints.max_p50_ms,
                 "max_p95_ms": constraints.max_p95_ms,

@@ -1951,6 +1951,36 @@ fn flow_named<'a>(data: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
+fn simulate_seeds_sorted_tasks_and_keeps_each_tasks_run_order() {
+    let mut rows = Vec::new();
+    for (task, run, ok, ms) in [
+        ("z", 2, false, 10.),
+        ("a", 2, true, 20.),
+        ("z", 1, true, 30.),
+        ("a", 1, false, 40.),
+        ("m", 2, true, 50.),
+        ("m", 1, false, 60.),
+    ] {
+        let mut row = measured("c", task, "train", ok, 1., ms);
+        row["run"] = json!(run);
+        rows.push(row);
+    }
+    rows.push(measured("unused", "extra", "train", false, 0., 0.));
+    let data = simulated(
+        &rows,
+        json!({"pick": {"step": "c"}}),
+        &["--samples", "1", "--seed", "6"],
+    );
+    // Seed 6 draws the second row for a and the first rows for m and z.
+    let pick = flow_named(&data, "pick");
+    assert_eq!(data["tasks"], 3);
+    assert_eq!(pick["pass_rate"], 1. / 3.);
+    assert_eq!(pick["mean_ms"], 100. / 3.);
+    assert_eq!(pick["p50_ms"], 40.);
+    assert_eq!(pick["p95_ms"], 50.);
+}
+
+#[test]
 fn simulate_composes_seq_par_and_retry() {
     let mut rows = Vec::new();
     for run in [1, 2] {
@@ -2310,4 +2340,112 @@ fn compare_history_finds_a_temporary_regression_and_gates_the_whole_series() {
         .failure()
         .stderr(contains("must match"));
     assert!(!dest.exists());
+}
+
+#[test]
+fn agent_tune_goal_checks_block_proxy_wins_and_failed_holdouts() {
+    let rows = |proof: bool| {
+        let mut input = String::new();
+        for split in ["train", "holdout"] {
+            for (config, ms) in [("shortcut", 1), ("verified", 20)] {
+                let row = json!({"task_id":split,"split":split,"config":config,"ms":ms,
+                    "accepted":true,"checks":{"metawill":true,"priority":config=="verified",
+                    "outcome":true,"boundaries":true,"action":true,"reflection":true,
+                    "proof":split=="train" || proof}});
+                input.push_str(&format!("{row}\n"));
+            }
+        }
+        input
+    };
+    let tune = |proof| {
+        let mut c = sf();
+        c.args([
+            "agent-tune",
+            "-",
+            "--manifest",
+            "--goal-check",
+            "reflection",
+            "--json",
+        ])
+        .write_stdin(rows(proof));
+        c
+    };
+    let data = report(&mut tune(true));
+    assert_eq!(data["selected"], "verified");
+    assert_eq!(
+        data["constraints"]["failed_checks"],
+        json!({
+            "train":{"shortcut":{"priority":1}}, "holdout":{"shortcut":{"priority":1}}
+        })
+    );
+    assert_eq!(data["accepted"], true);
+    let rejected = tune(false)
+        .assert()
+        .failure()
+        .stderr(contains("do not promote"));
+    let failed: Value = serde_json::from_slice(&rejected.get_output().stdout).unwrap();
+    assert_eq!(failed["data"]["accepted"], false);
+    assert_eq!(
+        failed["data"]["constraints"]["failed_checks"]["holdout"]["verified"]["proof"],
+        1
+    );
+    tune(true)
+        .args(["--goal-check", "missing"])
+        .assert()
+        .failure()
+        .stderr(contains("missing"));
+    tune(true)
+        .args(["--min-pass-rate", "0.5"])
+        .assert()
+        .failure()
+        .stderr(contains("min-pass-rate"));
+    sf().args(["agent-tune", "-", "--will-hierarchy"])
+        .write_stdin(rows(true))
+        .assert()
+        .success();
+}
+
+#[test]
+fn simulate_parallel_any_charges_losers_and_handles_all_failures() {
+    let rows = [
+        measured("a", "one", "train", false, 1., 5.),
+        measured("b", "one", "train", false, 2., 80.),
+        measured("c", "one", "train", true, 3., 40.),
+        measured("d", "one", "train", true, 4., 25.),
+    ];
+    let data = simulated(
+        &rows,
+        json!({
+            "none":{"par":{"need":"any","of":[{"step":"b"},{"step":"a"}]}},
+            "some":{"par":{"need":"any","of":[{"step":"a"},{"step":"c"},{"step":"d"},{"step":"b"}]}}
+        }),
+        &["--samples", "1", "--stress-pct", "0"],
+    );
+    for (name, pass, ms, cost) in [("none", 0., 80., 3.), ("some", 1., 25., 10.)] {
+        let f = flow_named(&data, name);
+        assert_eq!(f["pass_rate"], pass);
+        assert_eq!(f["mean_cost_usd"], cost);
+        for field in ["mean_ms", "p50_ms", "p95_ms"] {
+            assert_eq!(f[field], ms);
+            assert_eq!(f["stress"][0][field], ms);
+        }
+    }
+}
+
+#[test]
+fn agent_tune_rejects_contradictory_evidence_instead_of_using_the_last_value() {
+    let input = include_str!("../docs/examples/outcomes.jsonl");
+    let (train, last) = input.trim_end().rsplit_once('\n').unwrap();
+    for duplicate in [
+        r#""proof":false,"proof":true"#,
+        r#""proof":true,"pr\u006fof":false"#,
+    ] {
+        let holdout = last.replace(r#""proof":true"#, duplicate);
+        sf().args(["agent-tune", "-", "--manifest", "--json"])
+            .write_stdin(format!("{train}\n{holdout}\n"))
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(contains("line 3").and(contains("duplicate check")));
+    }
 }

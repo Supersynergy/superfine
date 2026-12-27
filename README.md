@@ -1,4 +1,4 @@
-<h1 align="center">Superfine 3.5</h1>
+<h1 align="center">Superfine 3.6</h1>
 
 <p align="center"><strong>Benchmark commands and coding agents. Check the answers before calling a winner.</strong></p>
 <p align="center">
@@ -15,7 +15,7 @@
 Download a [release archive](https://github.com/Supersynergy/superfine/releases/latest) or build with Rust 1.101+:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.5.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.6.0 superfine
 ```
 
 Compare a direct executable with the same operation through a shell on macOS or Linux:
@@ -119,6 +119,19 @@ superfine tune docs/examples/rankings.jsonl --min-recall 1 --min-ndcg 0.9
 
 ```sh
 superfine agent-tune docs/examples/agent-runs.jsonl
+```
+
+For hard outcome requirements, add a boolean `checks` object to each row. Use
+`--goal-check NAME` repeatedly, or `--will-hierarchy` for `metawill` (user need),
+`priority` (conflicting preferences resolved as agreed), `outcome` and `boundaries`.
+`--manifest` includes these four plus `action` and `proof`: taking a step is not
+proof of its effect. Use independent checks; Superfine evaluates supplied labels,
+not the underlying evidence. Optional `--goal-check reflection` checks completion
+of a requested reflection, never a person's state. Missing required keys are errors;
+false vetoes the run even if accepted. These modes require a 100% pass rate.
+
+```sh
+superfine agent-tune docs/examples/outcomes.jsonl --manifest --goal-check reflection --json
 ```
 
 ![agent-tune on a synthetic example: large is beaten on cost, tokens and time, small fails a task, small-checked is picked and passes the holdout](docs/assets/agent-tune.svg)

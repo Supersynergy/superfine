@@ -1,4 +1,4 @@
-# Superfine 3.5
+# Superfine 3.6
 
 [English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/latest) · [Beispiele](examples/README.md) · [Messprotokoll](benchmarks/README.md)
 
@@ -9,7 +9,7 @@ Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit
 Das passende Archiv aus dem Release entpacken und im entpackten Ordner `./superfine --version` ausführen. Alternativ aus dem Quellcode installieren:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.5.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.6.0 superfine
 ```
 
 ## Ein fairer Vergleich
@@ -52,6 +52,14 @@ superfine agent-tune docs/examples/agent-runs.jsonl
 Hier scheitert die billigste Einstellung an einer Aufgabe. Gewählt wird die günstigste, die beide schafft, und danach an einer dritten Aufgabe geprüft. Auch dieses Beispiel ist konstruiert.
 
 Mit `--baseline NAME` wird eine Einstellung nur angenommen, wenn sie deine heutige messbar schlägt. Bleibt es unklar, behältst du die alte.
+
+## Wann zählt ein Lauf als Erfolg?
+
+```sh
+superfine agent-tune docs/examples/outcomes.jsonl --manifest --goal-check reflection
+```
+
+Das Beispiel unterscheidet „Anfrage gesendet“ von „Ergebnis bestätigt“. Mit `--goal-check NAME` kannst du eigene Kriterien festlegen. Jede geforderte Prüfung muss in jeder Zeile als Wahrheitswert vorliegen. Superfine wertet diese Angaben aus, prüft aber die Belege nicht selbst. Bei einem Fehlschlag nennt es den Datensatz, die Konfiguration und das Kriterium.
 
 ## Welche Einstellung ist die beste?
 

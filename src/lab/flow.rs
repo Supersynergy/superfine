@@ -1,9 +1,7 @@
 //! Replays a workflow of agent steps with measured runs. No model is called.
 use super::{
     agent_tune::{check_provenance, validate_obs, Observation, RunId},
-    emit, integer, number, read_input,
-    stats::percentile,
-    text,
+    emit, integer, number, read_input, text,
 };
 use anyhow::{ensure, Context, Result};
 use clap::ArgMatches;
@@ -121,17 +119,23 @@ fn mix(a: u64, b: u64) -> u64 {
 type Pool = BTreeMap<String, Vec<Vec<Outcome>>>;
 
 struct Replay<'a> {
-    pool: &'a Pool,
-    stages: &'a [String],
+    stages: Vec<&'a [Vec<Outcome>]>,
     /// Stage made worse, and by which share.
     stress: Option<(usize, f64)>,
 }
 
-impl Replay<'_> {
+impl<'a> Replay<'a> {
+    fn new(pool: &'a Pool, stages: &[String]) -> Self {
+        Self {
+            stages: stages.iter().map(|name| pool[name].as_slice()).collect(),
+            stress: None,
+        }
+    }
+
     fn run(&self, flow: &Flow, task: usize, at: u64) -> Outcome {
         match flow {
             Flow::Step(i) => {
-                let runs = &self.pool[&self.stages[*i]][task];
+                let runs = &self.stages[*i][task];
                 let mut out = runs[(mix(at, 1) % runs.len() as u64) as usize];
                 if let Some((_, worse)) = self.stress.filter(|s| s.0 == *i) {
                     let chance = (mix(at, 2) >> 11) as f64 / (1u64 << 53) as f64;
@@ -182,28 +186,22 @@ impl Replay<'_> {
                 total
             }
             Flow::Par(need, steps) => {
-                let done: Vec<Outcome> = steps
-                    .iter()
-                    .enumerate()
-                    .map(|(n, step)| self.run(step, task, mix(at, n as u64 + 3)))
-                    .collect();
                 let mut total = Outcome::NOTHING;
-                done.iter().for_each(|one| total.spend(one));
-                total.ok = match need {
-                    Need::All => done.iter().all(|o| o.ok),
-                    Need::Any => done.iter().any(|o| o.ok),
-                };
-                let longest = done.iter().map(|o| o.ms).fold(0., f64::max);
-                // Every branch is paid in full, even where `any` could cancel losers.
-                total.ms = match need {
-                    Need::All => longest,
-                    Need::Any => done
-                        .iter()
-                        .filter(|o| o.ok)
-                        .map(|o| o.ms)
-                        .reduce(f64::min)
-                        .unwrap_or(longest),
-                };
+                let mut first_success: Option<f64> = None;
+                // Every branch is charged, even after the first success.
+                for (n, step) in steps.iter().enumerate() {
+                    let one = self.run(step, task, mix(at, n as u64 + 3));
+                    total.spend(&one);
+                    total.ms = total.ms.max(one.ms);
+                    total.ok &= one.ok;
+                    if one.ok && matches!(need, Need::Any) {
+                        first_success = Some(first_success.map_or(one.ms, |ms| ms.min(one.ms)));
+                    }
+                }
+                if let Some(ms) = first_success {
+                    total.ok = true;
+                    total.ms = ms;
+                }
                 total
             }
         }
@@ -254,12 +252,20 @@ fn replay(replay: &Replay, flow: &Flow, tasks: usize, samples: usize, seed: u64)
     }
     let draws = times.len() as f64;
     let mean_ms = times.iter().sum::<f64>() / draws;
-    times.sort_by(f64::total_cmp);
+    // Select both nearest ranks in place. Small samples can share one rank.
+    let hi = (95 * times.len()).div_ceil(100) - 1;
+    let mid = times.len().div_ceil(2) - 1;
+    let (lower, &mut p95_ms, _) = times.select_nth_unstable_by(hi, f64::total_cmp);
+    let p50_ms = if mid == hi {
+        p95_ms
+    } else {
+        *lower.select_nth_unstable_by(mid, f64::total_cmp).1
+    };
     Totals {
         pass_rate: passed as f64 / draws,
         mean_ms,
-        p50_ms: percentile(&times, 50),
-        p95_ms: percentile(&times, 95),
+        p50_ms,
+        p95_ms,
         mean_tokens: spent.tokens.map(|v| v / draws),
         mean_cost: spent.cost.map(|v| v / draws),
     }
@@ -298,22 +304,23 @@ pub(super) fn rows(files: &[String]) -> Result<Vec<Observation>> {
 
 /// Runs of the named configs per task. A failed run without a figure is charged
 /// the average of that config; an accepted one keeps it unknown.
-fn pool(rows: &[Observation], configs: &BTreeSet<&str>) -> Result<(Vec<String>, Pool, usize)> {
-    let used: Vec<&Observation> = rows
-        .iter()
-        .filter(|r| configs.contains(r.config.as_str()))
-        .collect();
-    let tasks: Vec<String> = used
-        .iter()
-        .map(|r| r.task_id.clone())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
+fn pool(rows: &[Observation], configs: &BTreeSet<&str>) -> Result<(usize, Pool, usize)> {
+    let mut by_config: BTreeMap<&str, Vec<&Observation>> = BTreeMap::new();
+    let mut tasks = BTreeMap::new();
+    for r in rows.iter().filter(|r| configs.contains(r.config.as_str())) {
+        by_config.entry(&r.config).or_default().push(r);
+        tasks.insert(r.task_id.as_str(), 0);
+    }
+    // Seeds depend on sorted task IDs, but draws within a task follow input order.
+    for (i, index) in tasks.values_mut().enumerate() {
+        *index = i;
+    }
     let mut imputed = 0;
     let mut pool = BTreeMap::new();
     for &config in configs {
-        let own: Vec<&&Observation> = used.iter().filter(|r| r.config == config).collect();
-        ensure!(!own.is_empty(), "no runs for config '{config}'");
+        let own = by_config
+            .get(config)
+            .with_context(|| format!("no runs for config '{config}'"))?;
         let average = |figure: fn(&Observation) -> Option<f64>| {
             let known: Vec<f64> = own.iter().filter_map(|r| figure(r)).collect();
             (!known.is_empty()).then(|| known.iter().sum::<f64>() / known.len() as f64)
@@ -321,36 +328,31 @@ fn pool(rows: &[Observation], configs: &BTreeSet<&str>) -> Result<(Vec<String>, 
         let tokens: fn(&Observation) -> Option<f64> = |r| r.total_tokens.map(|v| v as f64);
         let cost: fn(&Observation) -> Option<f64> = |r| r.cost_usd;
         let (mean_tokens, mean_cost) = (average(tokens), average(cost));
-        let mut per_task = Vec::with_capacity(tasks.len());
-        for task in &tasks {
-            let runs: Vec<Outcome> = own
-                .iter()
-                .filter(|r| &r.task_id == task)
-                .map(|r| {
-                    let mut fill = |value: Option<f64>, mean: Option<f64>| {
-                        value.or_else(|| {
-                            let guess = mean.filter(|_| !r.accepted);
-                            imputed += usize::from(guess.is_some());
-                            guess
-                        })
-                    };
-                    Outcome {
-                        ok: r.accepted,
-                        ms: r.ms,
-                        tokens: fill(tokens(r), mean_tokens),
-                        cost: fill(cost(r), mean_cost),
-                    }
+        let mut per_task = vec![Vec::new(); tasks.len()];
+        for r in own {
+            let mut fill = |value: Option<f64>, mean: Option<f64>| {
+                value.or_else(|| {
+                    let guess = mean.filter(|_| !r.accepted);
+                    imputed += usize::from(guess.is_some());
+                    guess
                 })
-                .collect();
+            };
+            per_task[tasks[r.task_id.as_str()]].push(Outcome {
+                ok: r.accepted,
+                ms: r.ms,
+                tokens: fill(tokens(r), mean_tokens),
+                cost: fill(cost(r), mean_cost),
+            });
+        }
+        for (task, &i) in &tasks {
             ensure!(
-                !runs.is_empty(),
+                !per_task[i].is_empty(),
                 "config '{config}' has no run for task '{task}'; every step needs every task"
             );
-            per_task.push(runs);
         }
         pool.insert(config.to_owned(), per_task);
     }
-    Ok((tasks, pool, imputed))
+    Ok((tasks.len(), pool, imputed))
 }
 
 fn percent_change(before: Option<f64>, after: Option<f64>) -> Option<f64> {
@@ -394,9 +396,10 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         .iter()
         .flat_map(|(_, _, stages)| stages.iter().map(String::as_str))
         .collect();
-    let (tasks, pool, imputed) = pool(&observations, &configs)?;
+    let (task_count, pool, imputed) = pool(&observations, &configs)?;
+    drop(observations);
     ensure!(
-        flows.len() * tasks.len() * samples <= 20_000_000,
+        flows.len() * task_count * samples <= 20_000_000,
         "flows x tasks x --samples exceeds 20 million draws"
     );
     for (name, flow, stages) in &flows {
@@ -413,12 +416,8 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let measured: Vec<Totals> = flows
         .iter()
         .map(|(_, flow, stages)| {
-            let engine = Replay {
-                pool: &pool,
-                stages,
-                stress: None,
-            };
-            replay(&engine, flow, tasks.len(), samples, seed)
+            let engine = Replay::new(&pool, stages);
+            replay(&engine, flow, task_count, samples, seed)
         })
         .collect();
     let with_cost = measured.iter().all(|t| t.mean_cost.is_some());
@@ -497,13 +496,14 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                 _ => None,
             };
             let mut effects: Vec<(f64, f64, f64, Value)> = Vec::new();
+            let mut engine = Replay::new(&pool, stages);
             for (stage, config) in stages.iter().enumerate() {
-                let engine = Replay {
-                    pool: &pool,
-                    stages,
-                    stress: Some((stage, worse)),
+                engine.stress = Some((stage, worse));
+                let after = if worse == 0. {
+                    *totals
+                } else {
+                    replay(&engine, flow, task_count, samples, seed)
                 };
-                let after = replay(&engine, flow, tasks.len(), samples, seed);
                 let drop = totals.pass_rate - after.pass_rate;
                 let spend = percent_change(spent(totals), spent(&after));
                 let time = percent_change(Some(totals.mean_ms), Some(after.mean_ms));
@@ -560,7 +560,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             "modelled": true,
             "assumption": ASSUMPTION,
             "split": split,
-            "tasks": tasks.len(),
+            "tasks": task_count,
             "samples_per_task": samples,
             "seed": seed,
             "stress_pct": stress.map(|v| v * 100.),

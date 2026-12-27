@@ -1,5 +1,10 @@
 # Unreleased
 
+# Superfine 3.6.0
+
+- `agent-tune --goal-check NAME`, `--will-hierarchy` and `--manifest` gate every training and holdout run on explicit outcome evidence before ranking resources. Reports count failed checks by split, configuration and name.
+- `simulate` groups runs by configuration and task instead of scanning all runs again for each task. Replays resolve stages once, combine parallel branches without a temporary vector, select exact p50 and p95 without a full sort, and reuse the baseline for zero stress. Seeded results stay the same.
+
 # Superfine 3.5.0
 
 - Compare up to 64 saved race reports against one baseline in a single `compare` call. Find the first supported slowdown and gate the whole series, including intermediate regressions. Two-file output is unchanged.

@@ -350,6 +350,9 @@ fn lab_commands() -> Vec<Command> {
                 "JSONL rows with config, task_id, split, accepted and ms, or - for stdin; optional: total_tokens, cost_usd, score, run, model, prompt_hash",
             ))
             .arg(opt("min-pass-rate", "Minimum pass rate in 0..=1").default_value("1.0"))
+            .arg(many("goal-check", "Require a named boolean check on every run (repeatable); requires 100% pass rate"))
+            .arg(flag("will-hierarchy", "Require metawill, priority, outcome and boundaries checks"))
+            .arg(flag("manifest", "Require will hierarchy plus action and proof of the outcome"))
             .arg(opt("baseline", "Current config; accept the pick only if it beats this one on the holdout"))
             .arg(
                 opt("tuning-cost-usd", "What finding the pick cost; reports after how many tasks it pays off")

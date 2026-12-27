@@ -1,0 +1,3 @@
+{"config":"sent-only","task_id":"order","split":"train","accepted":true,"ms":10,"checks":{"metawill":true,"priority":true,"boundaries":true,"reflection":true,"action":true,"outcome":false,"proof":false}}
+{"config":"confirmed","task_id":"order","split":"train","accepted":true,"ms":40,"checks":{"metawill":true,"priority":true,"boundaries":true,"reflection":true,"action":true,"outcome":true,"proof":true}}
+{"config":"confirmed","task_id":"reservation","split":"holdout","accepted":true,"ms":45,"checks":{"metawill":true,"priority":true,"boundaries":true,"reflection":true,"action":true,"outcome":true,"proof":true}}

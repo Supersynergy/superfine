@@ -1,0 +1,7 @@
+{
+  "flows": {
+    "double-check": {"par": {"need": "all", "of": [{"step": "small"}, {"step": "large"}]}},
+    "escalate": {"escalate": [{"step": "small"}, {"step": "large"}]},
+    "verified": {"step": "small-checked"}
+  }
+}

@@ -1,5 +1,11 @@
 # Unreleased
 
+# Superfine 3.7.0
+
+- `simulate` schedules independent workflows and stress cases concurrently for larger runs. `--jobs auto` respects CPU and timing-buffer limits. Use `--jobs 1` for serial replay or set a limit up to 16.
+- `simulate --checkpoints 50,500` shows intermediate estimates from the same draws. Seeded reports are independent of worker count. Tasks with only one possible outcome skip repeated workflow evaluation outside stress tests.
+- The search resume test now checks the exact number of saved search runs separately from fresh sequential confirmation rounds.
+
 # Superfine 3.6.0
 
 - `agent-tune --goal-check NAME`, `--will-hierarchy` and `--manifest` gate every training and holdout run on explicit outcome evidence before ranking resources. Reports count failed checks by split, configuration and name.

@@ -1,4 +1,4 @@
-<h1 align="center">Superfine 3.6</h1>
+<h1 align="center">Superfine 3.7</h1>
 
 <p align="center"><strong>Benchmark commands and coding agents. Check the answers before calling a winner.</strong></p>
 <p align="center">
@@ -15,7 +15,7 @@
 Download a [release archive](https://github.com/Supersynergy/superfine/releases/latest) or build with Rust 1.101+:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.6.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.7.0 superfine
 ```
 
 Compare a direct executable with the same operation through a shell on macOS or Linux:
@@ -78,7 +78,7 @@ Twelve paired rounds per workload on one Apple Silicon host. The gains come from
 | Where does a process or agent lose time before it acts? | [`superfine phases -r 5 --tree 'git status --short'`](docs/methods.md#phases-of-a-process) |
 | Which options make it faster? | [`superfine search --param 'j=1,4' 'rg -j {j} fn src'`](docs/methods.md#search-for-faster-options) |
 | Which agent setup is better on my tasks? | [`superfine tournament plan.json -o runs.jsonl`](docs/ranking.md#tournaments) |
-| Which order of agents pays off, judged from runs I have? | [`superfine simulate flow.json --runs runs.jsonl`](docs/ranking.md#simulate-workflows-before-paying-for-them) |
+| Which order of agents pays off, judged from runs I have? | [`superfine simulate flow.json --runs runs.jsonl --checkpoints 100,500`](docs/ranking.md#simulate-workflows-before-paying-for-them) |
 | Which setup for which kind of task? | [`superfine board suite.json`](docs/ranking.md#compare-across-task-categories) |
 | Which endpoint is faster? | [`superfine http -r 12 --warmup 1 --compressed https://a.example/ https://b.example/`](docs/methods.md#sessions-and-http) |
 | Can a long run resume after a failure? | [`superfine sweep --to 20 --key demo-v1 --out trials.jsonl 'echo {n}'`](docs/methods.md#resumable-sweeps) |

@@ -200,6 +200,24 @@ A `step` names a `config` in the rows. `seq` stops at the first failure, `escala
 
 Each flow gets its pass rate, tokens and cost per success, median and p95 time and a Pareto mark. `--volume` projects totals for that many tasks. `--stress-pct` makes one step at a time less reliable, slower and more expensive, and lists the one that matters most first: by lost pass rate, then by cost (or tokens) per success, then time.
 
+To inspect how results change with the sample count, use the [example plan](examples/replay.json) and its [synthetic measurements](examples/replay.jsonl):
+
+```sh
+superfine simulate docs/examples/replay.json --runs docs/examples/replay.jsonl --checkpoints 50,500 --samples 2000 --stress-pct 10
+```
+
+`--checkpoints` accepts up to eight strictly increasing positive counts below `--samples`. Each `flows[].checkpoints` entry uses the first N draws **of each task**, not the first N draws overall. It matches the baseline statistics of a standalone `--samples N` run with the same seed. No extra draws are made. These are nested estimates, not independent evidence. Stress, volume and Pareto comparisons apply at the final count only. Nothing is cached on disk.
+
+`--jobs auto` (default) schedules independent flows and stress cases as workers finish. Small jobs stay serial. Automatic concurrency is capped at eight workers and available CPUs. `-j N` requests a maximum of 1–16 workers. Timing buffers use a 64 MiB concurrency budget; a single larger replay runs alone. One flow without stress has only one job. Scheduling does not change the report or the simulated cost of a parallel workflow.
+
+To measure a machine-specific limit, put one workload stem per line in `train.txt` and different stems in `holdout.txt`. For example, `build` refers to `build.json` and `build.jsonl`. Run this on representative workloads, not the tiny example above:
+
+```sh
+superfine supertune --param jobs=auto,1,2,4,8 --input train.txt --holdout holdout.txt --check --confirm 20 'superfine simulate {input}.json --runs {input}.jsonl --jobs {jobs} --stress-pct 10 --json'
+```
+
+Keep `auto` unless fresh measurements confirm a gain. SuperTune does not change your settings.
+
 It stops with an error when a step has no run for a task, or when a flow runs a config twice per task and there is only one measured run. It cannot know what a failed attempt left in the directory. Treat the winner as a suggestion and measure it for real.
 
 ## Compare across task categories

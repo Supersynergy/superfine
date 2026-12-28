@@ -1485,21 +1485,24 @@ fn sequential_search_does_not_claim_a_fixed_interval_at_six_rounds() {
 fn search_sequential_stops_early_and_state_resumes() {
     let d = tempdir().unwrap();
     let state = d.path().join("search.jsonl");
-    let cmd = "sh -c 'sleep {d}'";
-    let first = report(sf().args([
-        "search",
-        "--param",
-        "d=0.06,0.005",
-        "--runs",
-        "2",
-        "--confirm",
-        "20",
-        "--sequential",
-        "--state",
-        state.to_str().unwrap(),
-        "--json",
-        cmd,
-    ]));
+    // Make the timing gap larger than process-start jitter on a busy host.
+    let run = || {
+        report(sf().args([
+            "search",
+            "--param",
+            "d=0.25,0.005",
+            "--runs",
+            "2",
+            "--confirm",
+            "20",
+            "--sequential",
+            "--state",
+            state.to_str().unwrap(),
+            "--json",
+            "sh -c 'sleep {d}'",
+        ]))
+    };
+    let first = run();
     assert_eq!(first["accepted"], true);
     assert_eq!(first["confirmation"]["method"], "e-value");
     assert_eq!(
@@ -1516,23 +1519,15 @@ fn search_sequential_stops_early_and_state_resumes() {
     assert!(first["confirmation"]["e_value"].as_f64().unwrap() >= 40.0);
 
     // Re-running with the same --state reuses search-phase evaluations.
-    let second = report(sf().args([
-        "search",
-        "--param",
-        "d=0.06,0.005",
-        "--runs",
-        "2",
-        "--confirm",
-        "20",
-        "--sequential",
-        "--state",
-        state.to_str().unwrap(),
-        "--json",
-        cmd,
-    ]));
+    let second = run();
     assert_eq!(second["accepted"], true);
     assert!(second["reused"].as_u64().unwrap() >= 1);
-    assert!(second["executions"].as_u64().unwrap() < first["executions"].as_u64().unwrap());
+    // Fresh confirmation can take a different number of pairs after resuming.
+    let search_runs = |data: &Value| {
+        data["executions"].as_u64().unwrap() - 2 * data["confirmation"]["rounds"].as_u64().unwrap()
+    };
+    assert_eq!(search_runs(&first), 4);
+    assert_eq!(search_runs(&second), 0);
 }
 
 #[test]
@@ -2448,4 +2443,129 @@ fn agent_tune_rejects_contradictory_evidence_instead_of_using_the_last_value() {
             .stdout("")
             .stderr(contains("line 3").and(contains("duplicate check")));
     }
+}
+
+#[test]
+fn simulate_checkpoints_match_independent_replays_across_worker_counts() {
+    let mut runs = Vec::new();
+    for (i, task) in ["z", "m", "a"].iter().enumerate() {
+        for (j, name) in ["x", "y"].iter().enumerate() {
+            for k in 0..3 {
+                let mut row = measured(
+                    name,
+                    task,
+                    "train",
+                    (i + j + k) % 3 != 0,
+                    (i + j + k) as f64 / 7.,
+                    (2 * i + j + k) as f64 * 2.1,
+                );
+                row["run"] = json!(k);
+                if j == 0 {
+                    row["total_tokens"] = json!(k * 5);
+                }
+                runs.push(row);
+            }
+        }
+    }
+    let plan = json!({
+        "chain":{"escalate":[{"step":"x"},{"retry":{"times":2,"node":{"step":"y"}}}]},
+        "parallel":{"par":{"need":"any","of":[{"step":"y"},{"step":"x"}]}},
+        "single":{"step":"x"}
+    });
+    let run = |n: &str, jobs: &str, extra: &[&str]| {
+        let mut args = vec![
+            "--seed",
+            "4481",
+            "--samples",
+            n,
+            "--jobs",
+            jobs,
+            "--stress-pct",
+            "13",
+            "--volume",
+            "250",
+        ];
+        args.extend_from_slice(extra);
+        simulated(&runs, plan.clone(), &args)
+    };
+    let checkpoints = ["--checkpoints", "1,2,7,31"];
+    let mut multi = run("4011", "4", &checkpoints);
+    assert_eq!(multi, run("4011", "auto", &checkpoints));
+    assert_eq!(multi, run("4011", "1", &checkpoints));
+    for (index, n) in [1, 2, 7, 31].iter().enumerate() {
+        let single = run(&n.to_string(), "1", &[]);
+        for row in multi["flows"].as_array().unwrap() {
+            let check = &row["checkpoints"][index];
+            assert_eq!(check["samples_per_task"], *n);
+            let expected = flow_named(&single, row["name"].as_str().unwrap());
+            for key in [
+                "mean_ms",
+                "p50_ms",
+                "p95_ms",
+                "pass_rate",
+                "mean_tokens",
+                "mean_cost_usd",
+                "tokens_per_success",
+                "cost_per_success_usd",
+            ] {
+                assert_eq!(check[key], expected[key], "{} @ {}", key, n);
+            }
+        }
+    }
+    for row in multi["flows"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("checkpoints");
+    }
+    assert_eq!(multi, run("4011", "1", &[]));
+}
+
+#[test]
+fn simulate_rejects_bad_limits_and_preserves_saved_output() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("output");
+    let cmd = || {
+        let mut c = sf();
+        c.args([
+            "simulate",
+            "docs/examples/replay.json",
+            "--runs",
+            "docs/examples/replay.jsonl",
+            "--samples",
+            "20",
+            "--save",
+        ])
+        .arg(&file);
+        c
+    };
+    for bad in ["0", "17", "-1", "many"] {
+        cmd()
+            .arg(format!("--jobs={bad}"))
+            .assert()
+            .failure()
+            .stderr(contains("jobs"));
+    }
+    for bad in [
+        "0",
+        "20",
+        "21",
+        "1,1",
+        "2,1",
+        "1,,3",
+        "a",
+        "1,2,3,4,5,6,7,8,9",
+    ] {
+        cmd()
+            .args(["--checkpoints", bad])
+            .assert()
+            .failure()
+            .stderr(contains("checkpoints"));
+    }
+    assert!(!file.exists());
+    cmd()
+        .args(["--checkpoints", "1,10", "--jobs", "2"])
+        .assert()
+        .success()
+        .stdout(contains("10 draws/task"));
+    let contents = fs::read(&file).unwrap();
+    cmd().assert().failure().stderr(contains("already exists"));
+    assert_eq!(fs::read(file).unwrap(), contents);
 }

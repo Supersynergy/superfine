@@ -1,4 +1,4 @@
-# Superfine 3.6
+# Superfine 3.7
 
 [English](../README.md) · [Download](https://github.com/Supersynergy/superfine/releases/latest) · [Beispiele](examples/README.md) · [Messprotokoll](benchmarks/README.md)
 
@@ -9,7 +9,7 @@ Welche Variante liefert dieselbe Antwort schneller? Superfine misst die Laufzeit
 Das passende Archiv aus dem Release entpacken und im entpackten Ordner `./superfine --version` ausführen. Alternativ aus dem Quellcode installieren:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.6.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.7.0 superfine
 ```
 
 ## Ein fairer Vergleich
@@ -52,6 +52,16 @@ superfine agent-tune docs/examples/agent-runs.jsonl
 Hier scheitert die billigste Einstellung an einer Aufgabe. Gewählt wird die günstigste, die beide schafft, und danach an einer dritten Aufgabe geprüft. Auch dieses Beispiel ist konstruiert.
 
 Mit `--baseline NAME` wird eine Einstellung nur angenommen, wenn sie deine heutige messbar schlägt. Bleibt es unklar, behältst du die alte.
+
+## Wie stabil ist die Simulation?
+
+```sh
+superfine simulate docs/examples/replay.json --runs docs/examples/replay.jsonl --checkpoints 50,500 --samples 2000 --stress-pct 10
+```
+
+Das Beispiel zeigt drei Abläufe mit erfundenen Messwerten. Für jeden Ablauf siehst du die Erfolgsquote und die Laufzeiten nach 50, 500 und 2.000 Ziehungen pro Aufgabe. Die Zwischenstände verwenden dieselben Ziehungen wie der Endstand. Sie sind keine unabhängigen Bestätigungen. Für den Stresstest rechnet Superfine jede Stufe einmal mit schlechteren Werten durch.
+
+`--jobs auto` verteilt größere Simulationen auf bis zu acht parallele Abläufe. `--jobs 1` rechnet seriell. Bei gleichem Seed bleibt der Bericht gleich. [Eigene Parallelität mit SuperTune messen](ranking.md#simulate-workflows-before-paying-for-them).
 
 ## Wann zählt ein Lauf als Erfolg?
 

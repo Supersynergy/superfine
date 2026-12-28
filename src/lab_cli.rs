@@ -423,6 +423,8 @@ fn lab_commands() -> Vec<Command> {
             .arg(arg("flow", "JSON with named flows made of step, seq, escalate, par and retry").value_hint(ValueHint::FilePath))
             .arg(many("runs", "Measurement rows as JSONL, as tournament writes them (repeatable)").required(true).value_hint(ValueHint::FilePath))
             .arg(num("samples", "2000", 1, 100000, "Draws per task"))
+            .arg(opt("jobs", "Maximum simultaneous replays: auto or 1..16 (1 is serial)").short('j').default_value("auto"))
+            .arg(opt("checkpoints", "Up to eight increasing sample counts below --samples, e.g. 50,200,500"))
             .arg(num("seed", "1", 0, u64::MAX, "Same seed, same report"))
             .arg(opt("split", "Rows to draw from").value_parser(["all", "train", "holdout"]).default_value("all"))
             .arg(opt("volume", "Project tokens, cost, failures and hours for this many tasks"))

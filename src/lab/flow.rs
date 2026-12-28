@@ -238,37 +238,188 @@ impl Totals {
     }
 }
 
-fn replay(replay: &Replay, flow: &Flow, tasks: usize, samples: usize, seed: u64) -> Totals {
-    let mut passed = 0usize;
-    let mut times = Vec::with_capacity(tasks * samples);
-    let mut spent = Outcome::NOTHING;
-    for task in 0..tasks {
-        for sample in 0..samples {
-            let one = replay.run(flow, task, mix(mix(seed, task as u64), sample as u64));
-            passed += usize::from(one.ok);
-            times.push(one.ms);
-            spent.spend(&one);
+struct Tally {
+    passed: usize,
+    spent: Outcome,
+}
+
+impl Tally {
+    fn new() -> Self {
+        Self {
+            passed: 0,
+            spent: Outcome::NOTHING,
         }
     }
-    let draws = times.len() as f64;
-    let mean_ms = times.iter().sum::<f64>() / draws;
-    // Select both nearest ranks in place. Small samples can share one rank.
-    let hi = (95 * times.len()).div_ceil(100) - 1;
-    let mid = times.len().div_ceil(2) - 1;
-    let (lower, &mut p95_ms, _) = times.select_nth_unstable_by(hi, f64::total_cmp);
-    let p50_ms = if mid == hi {
-        p95_ms
-    } else {
-        *lower.select_nth_unstable_by(mid, f64::total_cmp).1
-    };
-    Totals {
-        pass_rate: passed as f64 / draws,
-        mean_ms,
-        p50_ms,
-        p95_ms,
-        mean_tokens: spent.tokens.map(|v| v / draws),
-        mean_cost: spent.cost.map(|v| v / draws),
+
+    fn record(&mut self, one: &Outcome) {
+        self.passed += usize::from(one.ok);
+        self.spent.spend(one);
     }
+
+    fn finish(&self, times: &mut [f64]) -> Totals {
+        let draws = times.len() as f64;
+        let mean_ms = times.iter().sum::<f64>() / draws;
+        // Select both nearest ranks in place. Small samples can share one rank.
+        let hi = (95 * times.len()).div_ceil(100) - 1;
+        let mid = times.len().div_ceil(2) - 1;
+        let (lower, &mut p95_ms, _) = times.select_nth_unstable_by(hi, f64::total_cmp);
+        let p50_ms = if mid == hi {
+            p95_ms
+        } else {
+            *lower.select_nth_unstable_by(mid, f64::total_cmp).1
+        };
+        Totals {
+            pass_rate: self.passed as f64 / draws,
+            mean_ms,
+            p50_ms,
+            p95_ms,
+            mean_tokens: self.spent.tokens.map(|v| v / draws),
+            mean_cost: self.spent.cost.map(|v| v / draws),
+        }
+    }
+}
+
+struct Estimate {
+    totals: Totals,
+    checkpoints: Vec<Totals>,
+}
+
+struct Simulation {
+    tasks: usize,
+    samples: usize,
+    seed: u64,
+    checkpoints: Vec<usize>,
+}
+
+impl Simulation {
+    fn replay(&self, engine: &Replay, flow: &Flow) -> Estimate {
+        let mut tally = Tally::new();
+        let mut times = Vec::with_capacity(self.tasks * self.samples);
+        let mut partial: Vec<_> = self
+            .checkpoints
+            .iter()
+            .filter(|_| engine.stress.is_none())
+            .map(|&n| (n, Tally::new()))
+            .collect();
+        for task in 0..self.tasks {
+            let key = mix(self.seed, task as u64);
+            // Single-run stages cannot vary unless a stress draw changes them.
+            let fixed = (engine.stress.is_none()
+                && self.samples > 1
+                && engine.stages.iter().all(|runs| runs[task].len() == 1))
+            .then(|| engine.run(flow, task, mix(key, 0)));
+            // Keep the ordinary replay loop free of per-draw checkpoint checks.
+            if partial.is_empty() {
+                if let Some(one) = fixed {
+                    times.extend(std::iter::repeat_n(one.ms, self.samples));
+                    for _ in 0..self.samples {
+                        tally.record(&one);
+                    }
+                } else {
+                    for sample in 0..self.samples {
+                        let one = engine.run(flow, task, mix(key, sample as u64));
+                        times.push(one.ms);
+                        tally.record(&one);
+                    }
+                }
+                continue;
+            }
+            for sample in 0..self.samples {
+                let one = fixed.unwrap_or_else(|| engine.run(flow, task, mix(key, sample as u64)));
+                times.push(one.ms);
+                tally.record(&one);
+                for (n, totals) in partial.iter_mut().rev() {
+                    if sample >= *n {
+                        break;
+                    }
+                    totals.record(&one);
+                }
+            }
+        }
+        // Extract each task's prefix before selection reorders the final timings.
+        let max_prefix = partial.last().map_or(0, |(n, _)| self.tasks * n);
+        let mut prefix = Vec::with_capacity(max_prefix);
+        let checkpoints = partial
+            .into_iter()
+            .map(|(n, totals)| {
+                prefix.clear();
+                for task in times.chunks_exact(self.samples) {
+                    prefix.extend_from_slice(&task[..n]);
+                }
+                totals.finish(&mut prefix)
+            })
+            .collect();
+        Estimate {
+            totals: tally.finish(&mut times),
+            checkpoints,
+        }
+    }
+}
+
+fn checkpoints(args: &ArgMatches, samples: usize) -> Result<Vec<usize>> {
+    let mut counts = Vec::new();
+    if let Some(value) = args.get_one::<String>("checkpoints") {
+        for part in value.split(',') {
+            let n = part
+                .parse::<usize>()
+                .context("invalid --checkpoints count")?;
+            ensure!(
+                counts.len() < 8 && n > counts.last().copied().unwrap_or(0) && n < samples,
+                "--checkpoints needs 1..8 strictly increasing positive counts below --samples"
+            );
+            counts.push(n);
+        }
+    }
+    Ok(counts)
+}
+
+fn workers(request: Option<usize>, jobs: usize, draws: usize, extra: usize) -> usize {
+    let limit = request.unwrap_or_else(|| {
+        let useful = jobs.saturating_mul(draws) / 65_536;
+        if useful < 2 || jobs == 1 {
+            return 1;
+        }
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        cpus.min(8).min(useful)
+    });
+    // Limit concurrent timing buffers to 64 MiB, or one unavoidable serial run.
+    let memory_limit = (8_388_608 / (draws + extra)).max(1);
+    limit.min(memory_limit).min(jobs)
+}
+
+fn schedule<T: Send + Sync>(
+    count: usize,
+    workers: usize,
+    run: impl Fn(usize) -> T + Sync,
+) -> Result<Vec<T>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::OnceLock;
+    if workers == 1 {
+        return Ok((0..count).map(run).collect());
+    }
+    let next = AtomicUsize::new(0);
+    let results: Vec<_> = (0..count).map(|_| OnceLock::new()).collect();
+    // Workers take the next free replay; each reduction stays in seeded order.
+    let drain = || loop {
+        let i = next.fetch_add(1, Ordering::Relaxed);
+        let Some(slot) = results.get(i) else {
+            break;
+        };
+        slot.get_or_init(|| run(i));
+    };
+    std::thread::scope(|scope| -> Result<()> {
+        for _ in 1..workers {
+            std::thread::Builder::new()
+                .spawn_scoped(scope, drain)
+                .context("cannot start simulation worker")?;
+        }
+        drain();
+        Ok(())
+    })?;
+    Ok(results
+        .into_iter()
+        .map(|slot| slot.into_inner().expect("completed replay"))
+        .collect())
 }
 
 /// Measurement rows of one or more JSONL files.
@@ -363,6 +514,16 @@ fn percent_change(before: Option<f64>, after: Option<f64>) -> Option<f64> {
 }
 
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
+    let requested = match text(args, "jobs") {
+        "auto" => None,
+        value => Some(
+            value
+                .parse::<usize>()
+                .ok()
+                .filter(|n| (1..=16).contains(n))
+                .context("--jobs must be auto or 1..16")?,
+        ),
+    };
     let plan: Plan = serde_json::from_str(&super::read_file(text(args, "flow"))?)
         .context("invalid flow file")?;
     ensure!(!plan.flows.is_empty(), "the flow file names no flows");
@@ -372,6 +533,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         .cloned()
         .collect();
     let samples = integer(args, "samples");
+    let checkpoints = checkpoints(args, samples)?;
     let seed = *args.get_one::<u64>("seed").expect("required clap argument");
     let split = text(args, "split");
     let volume = args
@@ -399,7 +561,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let (task_count, pool, imputed) = pool(&observations, &configs)?;
     drop(observations);
     ensure!(
-        flows.len() * task_count * samples <= 20_000_000,
+        flows
+            .len()
+            .saturating_mul(task_count)
+            .saturating_mul(samples)
+            <= 20_000_000,
         "flows x tasks x --samples exceeds 20 million draws"
     );
     for (name, flow, stages) in &flows {
@@ -413,13 +579,34 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         }
     }
 
-    let measured: Vec<Totals> = flows
-        .iter()
-        .map(|(_, flow, stages)| {
-            let engine = Replay::new(&pool, stages);
-            replay(&engine, flow, task_count, samples, seed)
-        })
-        .collect();
+    let mut jobs: Vec<_> = (0..flows.len()).map(|i| (i, None)).collect();
+    let mut offsets = Vec::with_capacity(flows.len());
+    for (i, (_, _, stages)) in flows.iter().enumerate() {
+        offsets.push(jobs.len());
+        if let Some(worse) = stress.filter(|&v| v > 0.) {
+            jobs.extend((0..stages.len()).map(|stage| (i, Some((stage, worse)))));
+        }
+    }
+    let workers = workers(
+        requested,
+        jobs.len(),
+        task_count * samples,
+        task_count * checkpoints.last().copied().unwrap_or(0),
+    );
+    let sim = Simulation {
+        tasks: task_count,
+        samples,
+        seed,
+        checkpoints,
+    };
+    let estimates = schedule(jobs.len(), workers, |index| {
+        let (i, stress) = jobs[index];
+        let (_, flow, stages) = &flows[i];
+        let mut engine = Replay::new(&pool, stages);
+        engine.stress = stress;
+        sim.replay(&engine, flow)
+    })?;
+    let measured: Vec<_> = estimates[..flows.len()].iter().map(|e| e.totals).collect();
     let with_cost = measured.iter().all(|t| t.mean_cost.is_some());
     let with_tokens = measured.iter().all(|t| t.mean_tokens.is_some());
     let axes = |t: &Totals| {
@@ -443,7 +630,7 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let mut message =
         String::from("  pass  tokens/ok    cost/ok    p50_ms    p95_ms  pareto  flow\n");
     let mut report = Vec::new();
-    for (i, ((name, flow, stages), totals)) in flows.iter().zip(&measured).enumerate() {
+    for (i, ((name, _, stages), totals)) in flows.iter().zip(&measured).enumerate() {
         let shown = |v: Option<f64>, digits: usize| {
             v.map_or_else(|| "-".into(), |v| format!("{v:.digits$}"))
         };
@@ -461,6 +648,22 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         let mut entry = totals.json();
         entry["name"] = json!(name);
         entry["pareto_optimal"] = json!(pareto);
+        if !sim.checkpoints.is_empty() {
+            let mut snapshots = Vec::new();
+            for (n, snapshot) in sim.checkpoints.iter().zip(&estimates[i].checkpoints) {
+                let mut value = snapshot.json();
+                value["samples_per_task"] = json!(n);
+                snapshots.push(value);
+                writeln!(
+                    message,
+                    "       {n} draws/task: {:.1}% pass, p50 {:.1} ms, p95 {:.1} ms",
+                    snapshot.pass_rate * 100.,
+                    snapshot.p50_ms,
+                    snapshot.p95_ms
+                )?;
+            }
+            entry["checkpoints"] = Value::Array(snapshots);
+        }
         if let Some(n) = volume {
             let n = n as f64;
             let projection = json!({
@@ -496,13 +699,11 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
                 _ => None,
             };
             let mut effects: Vec<(f64, f64, f64, Value)> = Vec::new();
-            let mut engine = Replay::new(&pool, stages);
             for (stage, config) in stages.iter().enumerate() {
-                engine.stress = Some((stage, worse));
                 let after = if worse == 0. {
                     *totals
                 } else {
-                    replay(&engine, flow, task_count, samples, seed)
+                    estimates[offsets[i] + stage].totals
                 };
                 let drop = totals.pass_rate - after.pass_rate;
                 let spend = percent_change(spent(totals), spent(&after));
@@ -569,4 +770,18 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         }),
         &message,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parallelism_respects_work_and_checkpoint_scratch_space() {
+        assert_eq!(workers(None, 12, 100, 0), 1);
+        assert_eq!(workers(Some(16), 3, 100, 0), 3);
+        assert_eq!(workers(Some(16), 12, 1_048_576, 0), 8);
+        assert_eq!(workers(Some(16), 12, 1_048_576, 1_000_000), 4);
+        assert_eq!(workers(Some(16), 4, 10_000_000, 0), 1);
+    }
 }

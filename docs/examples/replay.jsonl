@@ -1,0 +1,12 @@
+{"config":"small","task_id":"parse","split":"train","run":1,"accepted":true,"ms":120,"total_tokens":520,"cost_usd":0.002}
+{"config":"small","task_id":"parse","split":"train","run":2,"accepted":false,"ms":180,"total_tokens":715,"cost_usd":0.003}
+{"config":"small-checked","task_id":"parse","split":"train","run":1,"accepted":true,"ms":220,"total_tokens":840,"cost_usd":0.004}
+{"config":"small-checked","task_id":"parse","split":"train","run":2,"accepted":true,"ms":260,"total_tokens":960,"cost_usd":0.005}
+{"config":"large","task_id":"parse","split":"train","run":1,"accepted":true,"ms":340,"total_tokens":1510,"cost_usd":0.022}
+{"config":"large","task_id":"parse","split":"train","run":2,"accepted":true,"ms":440,"total_tokens":1900,"cost_usd":0.026}
+{"config":"small","task_id":"migrate","split":"holdout","run":1,"accepted":false,"ms":190,"total_tokens":620,"cost_usd":0.003}
+{"config":"small","task_id":"migrate","split":"holdout","run":2,"accepted":false,"ms":215,"total_tokens":735,"cost_usd":0.004}
+{"config":"small-checked","task_id":"migrate","split":"holdout","run":1,"accepted":false,"ms":275,"total_tokens":910,"cost_usd":0.005}
+{"config":"small-checked","task_id":"migrate","split":"holdout","run":2,"accepted":true,"ms":355,"total_tokens":1380,"cost_usd":0.008}
+{"config":"large","task_id":"migrate","split":"holdout","run":1,"accepted":true,"ms":470,"total_tokens":1720,"cost_usd":0.028}
+{"config":"large","task_id":"migrate","split":"holdout","run":2,"accepted":true,"ms":505,"total_tokens":2260,"cost_usd":0.031}

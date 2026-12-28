@@ -1,19 +1,19 @@
-# Superfine 3.7.0
+# Superfine 3.8.0
 
 **Which command is faster? Which agent solves the task for less?** Superfine is a Rust CLI built on Hyperfine. Compare commands that produce the same output, find where a process spends time, or test a cheaper agent against your current setup on fresh tasks.
 
 [Download](#install) · [Hyperfine vs Superfine](#hyperfine-vs-superfine) · [Workflow simulation](#replay-a-workflow-without-calling-a-model) · [All 18 commands](#command-guide) · [Deutsch](docs/README.de.md)
 
-**New in 3.7:** `simulate` runs independent workflows and stress tests in parallel. On one Apple M4 Max, replaying 1,327 synthetic tasks took **47.4 ms in 3.7.0**, down from 243.8 ms in 3.6.0. [What we measured](#replay-performance-on-apple-silicon)
+**New in 3.8:** `agent-tune --auto-select` returns the configuration to use. It keeps the baseline unless a cheaper candidate passes every task and confirms savings on at least eight separate holdout tasks. [Try it](#automatic-selection)
 
 ## Install
 
-[Mac · Apple Silicon](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-aarch64-apple-darwin.tar.gz) · [Mac · Intel](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-x86_64-apple-darwin.tar.gz) · [Linux x64 · glibc](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-x86_64-unknown-linux-gnu.tar.gz) · [Windows x64](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-x86_64-pc-windows-msvc.zip) · [SHA256SUMS](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/SHA256SUMS)
+[Mac · Apple Silicon](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/superfine-v3.8.0-aarch64-apple-darwin.tar.gz) · [Mac · Intel](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/superfine-v3.8.0-x86_64-apple-darwin.tar.gz) · [Linux x64 · glibc](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/superfine-v3.8.0-x86_64-unknown-linux-gnu.tar.gz) · [Windows x64](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/superfine-v3.8.0-x86_64-pc-windows-msvc.zip) · [SHA256SUMS](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/SHA256SUMS)
 
 Verify the archive against the checksums, unpack it and run `./superfine --version` (`.\superfine.exe --version` in PowerShell). Add the directory containing the executable to `PATH` for the examples below. Or build from source with Rust 1.101 or newer:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.7.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.8.0 superfine
 ```
 
 ## Compare two commands
@@ -40,18 +40,35 @@ Use `-r` for a fixed number of rounds. Without it, Superfine checks precision at
 
 [Hyperfine 2.0.0](https://github.com/sharkdp/hyperfine/releases/tag/v2.0.0) is a good fit when you want to time commands and export measurements. Superfine keeps that [classic mode](docs/reference/commands.md) and adds **18 subcommands** for comparisons, tuning and evaluation. The table compares built-in features, not what you could script around either tool.
 
-| Built-in capability | Hyperfine 2.0.0 | Superfine 3.7.0 |
+| Built-in capability | Hyperfine 2.0.0 | Superfine 3.8.0 |
 | --- | :---: | :---: |
 | Repeated runs, warmups, setup and cleanup | ✓ | ✓ |
 | Parameter scans, environment variables and shell mode | ✓ | ✓ |
 | Wall time, CPU, peak memory and hardware counters where supported | ✓ | ✓ |
 | JSON, CSV, Markdown, AsciiDoc and Org exports | ✓ | ✓ |
-| Interleaved pairs, stdout preflight and noise-aware verdicts | — | ✓ |
-| Compare saved reports and block regressions in CI | — | ✓ |
-| Measure process milestones, persistent sessions and HTTP latency | — | ✓ |
-| Search options, confirm a winner and resume work | — | ✓ |
-| Rank search results and test agents on held-out tasks | — | ✓ |
-| Replay agent workflows, retries and fallback strategies offline | — | ✓ |
+| JSON Lines streaming, one result at a time | — | `--export-json-lines` |
+| Alternating AB/BA pairs and a stdout check before timing | — | `race --check` |
+| Precision targets, time budgets and noise-aware verdicts | — | `race` |
+| Compare up to 64 reports with one baseline and block CI regressions | — | `compare` |
+| First output, custom milestones and process tree | — | `phases` |
+| Time repeated replies in a persistent process | — | `session` |
+| GET requests, first byte and total latency | — | `http` |
+| Combine inputs and verify output against individual calls | — | `batch --verify` |
+| Resume a parameter sweep using an explicit identity key | — | `sweep --resume` |
+| Search parameters, eliminate candidates and confirm on fresh rounds | — | `search` / `supertune` |
+| Precision, recall and nDCG for ranked results | — | `score` |
+| Choose a retrieval configuration under quality constraints | — | `tune` |
+| Import promptfoo, Inspect, Harbor and SynergyCoder results | — | `import` |
+| Compare agent quality, cost, tokens, tool calls and latency | — | `agent-tune` |
+| Require named outcome checks on every run | — | `agent-tune --goal-check` |
+| Estimate when tuning costs pay off | — | `agent-tune --tuning-cost-usd` |
+| Keep the baseline unless paired tasks confirm savings without quality loss | — | `agent-tune --auto-select` |
+| Run elimination rounds and validate the finalist on separate tasks | — | `tournament` |
+| Replay retries, parallel steps and fallback chains without model calls | — | `simulate` |
+| Check convergence, stress individual steps and project volume | — | `simulate --checkpoints` |
+| Choose a setup per task category with health checks | — | `board` |
+| Set up optional optimizers and run commands in their environments | — | `init` / `with` |
+| Expose a saved report to MCP clients, read-only | — | `mcp` |
 
 **Moving a script?** Try `superfine -w 2 -r 12 'git --version'`. Both tools run commands directly by default. Use `-S` for shell expressions in classic mode. If an executable shares a subcommand name, write `superfine -- 'race'`. Classic JSON keeps schema 2. Analysis reports such as `race --json` use `superfine/3`.
 
@@ -60,7 +77,7 @@ Use `-r` for a fixed number of rounds. Without it, Superfine checks precision at
 The example files are in the repository, not the binary archive. If you already have a checkout, start at its root. Otherwise:
 
 ```sh
-git clone --branch v3.7.0 https://github.com/Supersynergy/superfine.git
+git clone --branch v3.8.0 https://github.com/Supersynergy/superfine.git
 cd superfine
 ```
 
@@ -101,6 +118,16 @@ superfine supertune --check --param 'jobs=1,auto,4,8' --confirm 20 \
 The first value is the baseline. The candidate must match its stdout and win fresh timing rounds. No confirmed improvement means a nonzero exit. Superfine leaves your settings unchanged. Use [separate training and holdout inputs](docs/ranking.md#simulate-workflows-before-paying-for-them) before choosing a limit for real workloads.
 
 ## Evaluate agents and search results
+
+### Automatic selection
+
+```sh
+superfine agent-tune docs/examples/agent-runs.jsonl --baseline large --auto-select --json
+```
+
+The example has just one holdout task. The training pick is `small-checked`, but `data.effective_config` stays `large`. Use that field for routing, **not** `selected`. Exit zero means a valid decision, not necessarily a switch. On errors keep your existing setting. Superfine does not edit your provider settings.
+
+Use measured runs, including failed attempts and fallback costs. Repeats do not count as new tasks. The candidate must meet all limits, lose no task in pass rate or mean score, and reduce both paired and mean costs. [Decision rules](docs/ranking.md#agent-configurations)
 
 ### If you already have results
 

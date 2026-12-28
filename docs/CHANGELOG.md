@@ -1,6 +1,9 @@
 # Unreleased
 
-- The English and German READMEs now compare Superfine 3.7.0 with Hyperfine 2.0.0, link to each release archive and walk through seeded replay, worker tuning and agent evaluation.
+# Superfine 3.8.0
+
+- `agent-tune --auto-select --baseline NAME` returns an effective configuration for measured runs. It keeps the baseline unless paired holdouts confirm savings without observed quality loss.
+- The English and German READMEs compare Superfine 3.8.0 with Hyperfine 2.0.0 across 27 capabilities, link to all four archives and show how to read an automatic decision.
 
 # Superfine 3.7.0
 

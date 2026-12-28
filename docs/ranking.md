@@ -74,6 +74,18 @@ Replace `./my-search` with your own adapter. This is a bounded grid over explici
 
 ## Agent configurations
 
+### Automatic cost selection (3.8+)
+
+```sh
+superfine agent-tune runs.jsonl --baseline current --auto-select --json
+```
+
+Record each complete strategy as a configuration, including checks, failed attempts and fallback costs. Use the same tasks and independent outcome checks for each setup. Reserve at least eight new task IDs for `holdout` before tuning on `train`. Repeats count once. Superfine can check IDs, not independence or the truth of measurements. Never substitute simulated draws for tasks.
+
+This mode uses the cost objective and requires every cost, 100% candidate pass rate and zero allowed quality drop. Only the training pick is tested. To switch, it must meet all limits, lose no holdout task in pass rate or mean score, and show both a statistically supported paired cost reduction and lower mean cost per task. Add `--max-p95-ms` to bound tail latency. A perfect sample does not guarantee future reliability.
+
+Read `data.effective_config`, not the training pick `data.selected` or the comparison alone. Exit zero means a valid decision, including keeping the baseline (`data.accepted=false`); `data.selection_reason` explains why. Invalid input exits nonzero: keep your existing setting. `--save FILE` writes a new report, never a provider setting. Map the result only to trusted configurations. Without `--auto-select`, the usual exit codes apply.
+
 Which model, prompt or tool setup should an agent use? `agent-tune` answers from runs you already have. It starts no agent and calls no model.
 
 ```sh

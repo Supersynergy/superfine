@@ -354,6 +354,7 @@ fn lab_commands() -> Vec<Command> {
             .arg(flag("will-hierarchy", "Require metawill, priority, outcome and boundaries checks"))
             .arg(flag("manifest", "Require will hierarchy plus action and proof of the outcome"))
             .arg(opt("baseline", "Current config; accept the pick only if it beats this one on the holdout"))
+            .arg(flag("auto-select", "Choose by cost with 8+ paired holdouts and no quality loss; report effective_config even when keeping the baseline").requires("baseline"))
             .arg(
                 opt("tuning-cost-usd", "What finding the pick cost; reports after how many tasks it pays off")
                     .requires("baseline"),

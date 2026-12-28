@@ -1,19 +1,19 @@
-# Superfine 3.7.0
+# Superfine 3.8.0
 
 **Welcher Befehl ist schneller? Welcher Agent löst die Aufgabe günstiger?** Superfine baut auf Hyperfine auf. Du kannst Befehle mit gleicher Ausgabe vergleichen, die Wartezeit beim Programmstart aufschlüsseln oder einen günstigeren Agenten auf neuen Aufgaben gegen deinen bisherigen antreten lassen.
 
 [Download](#installation) · [Hyperfine und Superfine](#hyperfine-und-superfine) · [Simulation](#abläufe-ohne-modellaufruf-simulieren) · [Alle 18 Befehle](#befehlsübersicht) · [English](../README.md)
 
-**Neu in 3.7:** `simulate` berechnet unabhängige Abläufe und Stresstests parallel. Auf einem Apple M4 Max sank die Laufzeit für 1.327 synthetische Aufgaben von 243,8 ms mit 3.6.0 auf **47,4 ms mit 3.7.0**. [Was genau wurde gemessen?](#messung-auf-apple-silicon)
+**Neu in 3.8:** `agent-tune --auto-select` liefert die zu verwendende Konfiguration. Superfine bleibt bei der bisherigen Konfiguration, sofern der günstigere Kandidat nicht jede Aufgabe besteht und auf mindestens acht separaten Kontrollaufgaben Einsparungen nachweist. [Ausprobieren](#automatische-auswahl)
 
 ## Installation
 
-[Mac · Apple Silicon](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-aarch64-apple-darwin.tar.gz) · [Mac · Intel](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-x86_64-apple-darwin.tar.gz) · [Linux x64 · glibc](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-x86_64-unknown-linux-gnu.tar.gz) · [Windows x64](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-x86_64-pc-windows-msvc.zip) · [SHA256SUMS](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/SHA256SUMS)
+[Mac · Apple Silicon](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/superfine-v3.8.0-aarch64-apple-darwin.tar.gz) · [Mac · Intel](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/superfine-v3.8.0-x86_64-apple-darwin.tar.gz) · [Linux x64 · glibc](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/superfine-v3.8.0-x86_64-unknown-linux-gnu.tar.gz) · [Windows x64](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/superfine-v3.8.0-x86_64-pc-windows-msvc.zip) · [SHA256SUMS](https://github.com/Supersynergy/superfine/releases/download/v3.8.0/SHA256SUMS)
 
 Vergleiche die Prüfsumme des Archivs mit `SHA256SUMS`. Entpacke es und starte `./superfine --version` (PowerShell: `.\superfine.exe --version`). Nimm für die folgenden Beispiele den Ordner mit dem Programm in `PATH` auf. Alternativ kannst du Superfine ab Rust 1.101 aus dem Quellcode installieren:
 
 ```sh
-cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.7.0 superfine
+cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.8.0 superfine
 ```
 
 ## Zwei Befehle vergleichen
@@ -40,18 +40,35 @@ Mit `-r` legst du die Rundenzahl fest. Ohne diese Angabe prüft Superfine an vor
 
 [Hyperfine 2.0.0](https://github.com/sharkdp/hyperfine/releases/tag/v2.0.0) reicht aus, wenn du Befehle messen und Messwerte exportieren willst. Superfine behält diesen [klassischen Modus](reference/commands.md) und ergänzt **18 Unterbefehle**. Die Tabelle vergleicht eingebaute Funktionen ohne zusätzliche Skripte.
 
-| Eingebaute Funktion | Hyperfine 2.0.0 | Superfine 3.7.0 |
+| Eingebaute Funktion | Hyperfine 2.0.0 | Superfine 3.8.0 |
 | --- | :---: | :---: |
 | Wiederholungen, Aufwärmläufe, Vorbereitung und Aufräumen | ✓ | ✓ |
 | Parameterreihen, Umgebungsvariablen und Shell-Modus | ✓ | ✓ |
 | Laufzeit, CPU, Spitzenspeicher und Hardwarezähler je nach Plattform | ✓ | ✓ |
 | Export als JSON, CSV, Markdown, AsciiDoc und Org | ✓ | ✓ |
-| Wechselnde Reihenfolge, Ausgabeprüfung und Urteil mit Toleranzbereich | — | ✓ |
-| Gespeicherte Messreihen vergleichen und Rückschritte in der CI blockieren | — | ✓ |
-| Prozessphasen, laufende Sitzungen und HTTP-Antwortzeiten messen | — | ✓ |
-| Einstellungen suchen, Sieger nachmessen und Suche fortsetzen | — | ✓ |
-| Suchtreffer bewerten und Agenten auf separaten Aufgaben prüfen | — | ✓ |
-| Agentenabläufe mit Wiederholungen und Ersatzstrategien offline simulieren | — | ✓ |
+| JSONL-Ausgabe pro Ergebnis | — | `--export-json-lines` |
+| Wechselnde Reihenfolge AB/BA und vorheriger Ausgabevergleich | — | `race --check` |
+| Genauigkeitsziel, Zeitbudget und Urteil mit Toleranzbereich | — | `race` |
+| Bis zu 64 Berichte gegen eine Referenz prüfen und Rückschritte in der CI blockieren | — | `compare` |
+| Erste Ausgabe, eigene Messpunkte und Prozessbaum | — | `phases` |
+| Antwortzeiten im laufenden Prozess | — | `session` |
+| GET-Anfragen, Zeit bis zum ersten Byte und Gesamtdauer | — | `http` |
+| Eingaben bündeln und Ausgabe gegen Einzelaufrufe prüfen | — | `batch --verify` |
+| Parameterreihe mit eigenem Identitätsschlüssel fortsetzen | — | `sweep --resume` |
+| Parameter suchen, Kandidaten aussortieren und Sieger nachmessen | — | `search` / `supertune` |
+| Precision, Recall und nDCG für Suchergebnisse | — | `score` |
+| Suchkonfiguration unter Qualitätsvorgaben auswählen | — | `tune` |
+| Ergebnisse aus promptfoo, Inspect, Harbor und SynergyCoder übernehmen | — | `import` |
+| Agenten nach Qualität, Kosten, Token, Werkzeugaufrufen und Latenz vergleichen | — | `agent-tune` |
+| Benannte Ergebnisprüfungen für jeden Lauf verlangen | — | `agent-tune --goal-check` |
+| Amortisation der Optimierungskosten schätzen | — | `agent-tune --tuning-cost-usd` |
+| Nur bei bestätigter Einsparung ohne beobachteten Qualitätsverlust wechseln | — | `agent-tune --auto-select` |
+| Ausscheidungsrunden und Finale auf getrennten Aufgaben | — | `tournament` |
+| Wiederholungen, parallele Schritte und Ersatzstrategien ohne Modellaufrufe simulieren | — | `simulate` |
+| Zwischenstände prüfen, Einzelschritte belasten und Volumen hochrechnen | — | `simulate --checkpoints` |
+| Je Aufgabentyp eine verfügbare Konfiguration wählen | — | `board` |
+| Optionale Optimierer einrichten und in ihren Umgebungen arbeiten | — | `init` / `with` |
+| Gespeicherten Bericht über MCP nur lesbar bereitstellen | — | `mcp` |
 
 **Bestehendes Skript übernehmen?** Probiere `superfine -w 2 -r 12 'git --version'`. Beide Werkzeuge starten Befehle standardmäßig direkt. Für Shell-Ausdrücke im klassischen Modus nimm `-S`. Heißt ein Programm wie ein Unterbefehl, verwende `superfine -- 'race'`. Klassisches JSON bleibt bei Schema 2. Analyseberichte wie `race --json` nutzen `superfine/3`.
 
@@ -60,7 +77,7 @@ Mit `-r` legst du die Rundenzahl fest. Ohne diese Angabe prüft Superfine an vor
 Die Beispieldaten liegen im Repository, nicht im Programmarchiv. Starte im Hauptordner des Projekts. Wenn du noch keine Kopie hast:
 
 ```sh
-git clone --branch v3.7.0 https://github.com/Supersynergy/superfine.git
+git clone --branch v3.8.0 https://github.com/Supersynergy/superfine.git
 cd superfine
 ```
 
@@ -101,6 +118,16 @@ superfine supertune --check --param 'jobs=1,auto,4,8' --confirm 20 \
 Der erste Wert ist die Basis. Der Kandidat muss dieselbe Ausgabe liefern und in neuen Messrunden schneller sein. Bleibt der Vorteil unbestätigt, endet der Befehl mit einem Fehlercode. Deine Einstellungen bleiben unverändert. Nutze für die eigentliche Entscheidung [getrennte Trainings- und Kontrollfälle](ranking.md#simulate-workflows-before-paying-for-them).
 
 ## Agenten und Suchergebnisse bewerten
+
+### Automatische Auswahl
+
+```sh
+superfine agent-tune docs/examples/agent-runs.jsonl --baseline large --auto-select --json
+```
+
+Das Beispiel hat nur eine Kontrollaufgabe. Im Training gewinnt `small-checked`, doch `data.effective_config` bleibt `large`. Nutze für die Auswahl dieses Feld, **nicht** `selected`. Exitcode null bedeutet eine gültige Entscheidung, nicht zwingend einen Wechsel. Bei Fehlern behalte deine Einstellung. Superfine ändert keine Anbieterprofile.
+
+Verwende echte Messungen einschließlich der Kosten für Fehlversuche und Ersatzmodelle. Wiederholungen zählen nicht als neue Aufgaben. Der Kandidat muss alle Grenzen einhalten, darf auf keiner Kontrollaufgabe bei Erfolgsquote oder mittlerem Score verlieren und muss die Kosten im Paarvergleich und im Mittel senken. [Auswahlregeln](ranking.md#agent-configurations)
 
 ### Wenn du bereits Ergebnisse hast
 

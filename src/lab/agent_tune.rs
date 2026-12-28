@@ -872,7 +872,17 @@ fn unique_checks<'de, D: serde::Deserializer<'de>>(
 
 pub(super) fn run(args: &ArgMatches) -> Result<()> {
     let raw = read_input(text(args, "file"))?;
-    let objective = Objective::parse(text(args, "objective"))?;
+    let auto = args.get_flag("auto-select");
+    let objective = if auto {
+        ensure!(
+            args.value_source("objective") == Some(clap::parser::ValueSource::DefaultValue)
+                || text(args, "objective") == "cost",
+            "--auto-select requires the cost objective"
+        );
+        Objective::Cost
+    } else {
+        Objective::parse(text(args, "objective"))?
+    };
     let score_method = ScoreMethod::parse(text(args, "score-method"))?;
     let test = QualityTest::parse(text(args, "test"))?;
     let max_pass_drop = required_number(args, "max-pass-drop", 1.0)?;
@@ -948,6 +958,16 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     ensure!(!observations.is_empty(), "empty observations file");
+    if auto {
+        ensure!(
+            constraints.min_pass_rate == 1.0 && max_pass_drop == 0.,
+            "--auto-select requires 100% pass and zero allowed drop"
+        );
+        ensure!(
+            observations.iter().all(|r| r.cost_usd.is_some()),
+            "--auto-select needs cost_usd even on failures"
+        );
+    }
 
     let Decision {
         train,
@@ -1008,33 +1028,76 @@ pub(super) fn run(args: &ArgMatches) -> Result<()> {
             )?,
         }
     }
-    emit(
-        args,
-        "agent-tune",
-        json!({
-            "objective": objective.as_str(),
-            "train": train,
-            "selected": selected,
-            "holdout": holdout,
-            "accepted": accepted,
-            "baseline": baseline.map(|b| b.config),
-            "comparison": comparison,
-            "amortization": amortization,
-            "constraints": {
-                "min_pass_rate": constraints.min_pass_rate,
-                "goal_checks": checks,
-                "failed_checks": failures,
-                "min_score": constraints.min_score,
-                "max_p50_ms": constraints.max_p50_ms,
-                "max_p95_ms": constraints.max_p95_ms,
-                "max_tokens": constraints.max_tokens,
-                "max_cost_usd": constraints.max_cost_usd,
-                "max_tool_calls": constraints.max_tool_calls,
+    let mut data = json!({
+        "objective": objective.as_str(),
+        "train": train,
+        "selected": selected,
+        "holdout": holdout,
+        "accepted": accepted,
+        "baseline": baseline.map(|b| b.config),
+        "comparison": comparison,
+        "amortization": amortization,
+        "constraints": {
+            "min_pass_rate": constraints.min_pass_rate,
+            "goal_checks": checks,
+            "failed_checks": failures,
+            "min_score": constraints.min_score,
+            "max_p50_ms": constraints.max_p50_ms,
+            "max_p95_ms": constraints.max_p95_ms,
+            "max_tokens": constraints.max_tokens,
+            "max_cost_usd": constraints.max_cost_usd,
+            "max_tool_calls": constraints.max_tool_calls,
+        }
+    });
+    if auto {
+        let base = baseline
+            .context("--auto-select requires --baseline")?
+            .config;
+        let (effective, reason) = match (selected.as_deref(), comparison.as_ref()) {
+            (Some(pick), Some(c)) => {
+                let rows: Vec<_> = observations
+                    .iter()
+                    .filter(|r| r.split == "holdout")
+                    .collect();
+                // grouped_with checks equal coverage; points sorts by task ID.
+                let old = points(&rows, base);
+                let new = points(&rows, pick);
+                if old.len() < 8 {
+                    (base, "need at least 8 paired holdout tasks")
+                } else if old
+                    .iter()
+                    .zip(&new)
+                    .any(|(a, b)| b.pass < a.pass || b.score < a.score)
+                {
+                    (base, "holdout task lost quality")
+                } else if !holdout.as_ref().is_some_and(|s| s.eligible) {
+                    (base, "holdout constraints failed")
+                } else if !accepted
+                    || !c.amortize(0., &old, &new).is_some_and(|a| {
+                        a.break_even_tasks.is_some() && a.saving_per_task_usd.is_finite()
+                    })
+                {
+                    (
+                        base,
+                        "no confirmed cost reduction with positive mean savings",
+                    )
+                } else {
+                    (pick, "confirmed savings")
+                }
             }
-        }),
-        &message,
-    )?;
-    ensure!(accepted, "no validated agent configuration; do not promote");
+            _ => (base, "no paired challenger"),
+        };
+        let switch = effective != base;
+        data["accepted"] = json!(switch);
+        data["effective_config"] = json!(effective);
+        data["selection_reason"] = json!(reason);
+        writeln!(message, "effective config: {effective} ({reason})")?;
+    }
+    emit(args, "agent-tune", data, &message)?;
+    ensure!(
+        auto || accepted,
+        "no validated agent configuration; do not promote"
+    );
     Ok(())
 }
 

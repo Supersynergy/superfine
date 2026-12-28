@@ -1,155 +1,186 @@
-<h1 align="center">Superfine 3.7</h1>
+# Superfine 3.7.0
 
-<p align="center"><strong>Benchmark commands and coding agents. Check the answers before calling a winner.</strong></p>
-<p align="center">
-  <a href="https://github.com/Supersynergy/superfine/releases/latest">Download</a> &nbsp;·&nbsp;
-  <a href="docs/examples/README.md">Examples</a> &nbsp;·&nbsp;
-  <a href="docs/methods.md">How it works</a> &nbsp;·&nbsp;
-  <a href="docs/benchmarks/README.md">Measurements</a> &nbsp;·&nbsp;
-  <a href="docs/ranking.md">Search quality</a> &nbsp;·&nbsp;
-  <a href="docs/README.de.md">Deutsch</a>
-</p>
+**Which command is faster? Which agent solves the task for less?** Superfine is a Rust CLI built on Hyperfine. Compare commands that produce the same output, find where a process spends time, or test a cheaper agent against your current setup on fresh tasks.
 
-## Start with two commands
+[Download](#install) · [Hyperfine vs Superfine](#hyperfine-vs-superfine) · [Workflow simulation](#replay-a-workflow-without-calling-a-model) · [All 18 commands](#command-guide) · [Deutsch](docs/README.de.md)
 
-Download a [release archive](https://github.com/Supersynergy/superfine/releases/latest) or build with Rust 1.101+:
+**New in 3.7:** `simulate` runs independent workflows and stress tests in parallel. On one Apple M4 Max, replaying 1,327 synthetic tasks took **47.4 ms in 3.7.0**, down from 243.8 ms in 3.6.0. [What we measured](#replay-performance-on-apple-silicon)
+
+## Install
+
+[Mac · Apple Silicon](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-aarch64-apple-darwin.tar.gz) · [Mac · Intel](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-x86_64-apple-darwin.tar.gz) · [Linux x64 · glibc](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-x86_64-unknown-linux-gnu.tar.gz) · [Windows x64](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/superfine-v3.7.0-x86_64-pc-windows-msvc.zip) · [SHA256SUMS](https://github.com/Supersynergy/superfine/releases/download/v3.7.0/SHA256SUMS)
+
+Verify the archive against the checksums, unpack it and run `./superfine --version` (`.\superfine.exe --version` in PowerShell). Add the directory containing the executable to `PATH` for the examples below. Or build from source with Rust 1.101 or newer:
 
 ```sh
 cargo install --locked --git https://github.com/Supersynergy/superfine --tag v3.7.0 superfine
 ```
 
-Compare a direct executable with the same operation through a shell on macOS or Linux:
+## Compare two commands
+
+On macOS or Linux, compare the `printf` executable with a shell running its own `printf`. Both print the same five bytes. You are timing the two complete commands, not shell startup in isolation.
 
 ```sh
 superfine race -r 24 --check 'printf hello' 'sh -c "printf hello"'
 ```
 
-Superfine checks stdout once, then alternates the order of the two commands. Each round yields a paired difference. If the interval overlaps the noise band, the verdict is **inconclusive**. For a single command, try `superfine 'git --version'`.
+`--check` compares stdout once before timing. A mismatch stops the race. It does **not** check files, stderr or side effects. Only benchmark commands you can safely repeat.
 
-## Which agent setup is better?
+`race` alternates **AB, BA** so neither command always goes first. A negative change means B took less time. Superfine uses the full interval for the paired change to decide:
 
-Model, prompt, effort, tools: every combination costs time and money to test. `tournament` runs them on your own tasks and knocks out weak ones early. The survivor then has to beat your current setup on tasks it was not chosen on.
+| Verdict | Meaning with the default 1% threshold |
+| --- | --- |
+| `faster` / `slower` | The whole interval is below −1% / above +1%. |
+| `within_noise` | The whole interval fits inside the ±1% band. |
+| `inconclusive` | The evidence does not settle the question. |
 
-![Animated tournament: two setups drop out after two tasks, one after four, lean beats careful on 16 new tasks](docs/assets/tournament.gif)
+Use `-r` for a fixed number of rounds. Without it, Superfine checks precision at planned intervals. [Statistics, stopping rules and limits](docs/methods.md#what-the-interval-means)
 
-Try it with a pretend agent, without a model or an account:
+## Hyperfine vs Superfine
+
+[Hyperfine 2.0.0](https://github.com/sharkdp/hyperfine/releases/tag/v2.0.0) is a good fit when you want to time commands and export measurements. Superfine keeps that [classic mode](docs/reference/commands.md) and adds **18 subcommands** for comparisons, tuning and evaluation. The table compares built-in features, not what you could script around either tool.
+
+| Built-in capability | Hyperfine 2.0.0 | Superfine 3.7.0 |
+| --- | :---: | :---: |
+| Repeated runs, warmups, setup and cleanup | ✓ | ✓ |
+| Parameter scans, environment variables and shell mode | ✓ | ✓ |
+| Wall time, CPU, peak memory and hardware counters where supported | ✓ | ✓ |
+| JSON, CSV, Markdown, AsciiDoc and Org exports | ✓ | ✓ |
+| Interleaved pairs, stdout preflight and noise-aware verdicts | — | ✓ |
+| Compare saved reports and block regressions in CI | — | ✓ |
+| Measure process milestones, persistent sessions and HTTP latency | — | ✓ |
+| Search options, confirm a winner and resume work | — | ✓ |
+| Rank search results and test agents on held-out tasks | — | ✓ |
+| Replay agent workflows, retries and fallback strategies offline | — | ✓ |
+
+**Moving a script?** Try `superfine -w 2 -r 12 'git --version'`. Both tools run commands directly by default. Use `-S` for shell expressions in classic mode. If an executable shares a subcommand name, write `superfine -- 'race'`. Classic JSON keeps schema 2. Analysis reports such as `race --json` use `superfine/3`.
+
+## Replay a workflow without calling a model
+
+The example files are in the repository, not the binary archive. If you already have a checkout, start at its root. Otherwise:
 
 ```sh
-git clone https://github.com/Supersynergy/superfine && cd superfine
+git clone --branch v3.7.0 https://github.com/Supersynergy/superfine.git
+cd superfine
+```
+
+Should a small model try first, should both models have to pass, or is one checked result enough? The [plan](docs/examples/replay.json) and [synthetic runs](docs/examples/replay.jsonl) let you try all three without an account or API key.
+
+```sh
+superfine simulate docs/examples/replay.json --runs docs/examples/replay.jsonl \
+  --samples 2000 --checkpoints 50,500 --stress-pct 10 --seed 1
+```
+
+| Workflow | Simulated pass rate | USD per success | Median latency |
+| --- | ---: | ---: | ---: |
+| `escalate` · try small, then large on failure | 100.0% | $0.0237 | 620 ms |
+| `verified` · use the checked setup alone | 76.0% | $0.0073 | 260 ms |
+| `double-check` · run both and require both to pass | 25.0% | $0.1191 | 440 ms |
+
+In this example, `verified` costs the least per success. If you require a 95% pass rate, only `escalate` qualifies. These are **estimates from two tasks**. Test the choice on fresh tasks before switching.
+
+- **Check stability:** `verified` moves from 70.0% after 50 draws per task to 74.2% after 500 and 76.0% after 2,000. Each checkpoint reuses the first draws of the same run. They are not independent confirmations.
+- **Check sensitivity:** `--stress-pct 10` makes one stage at a time less reliable, slower and more expensive. `--volume 500` projects totals for 500 tasks.
+- **Control concurrency:** `--jobs auto` keeps small jobs serial and uses up to eight workers, subject to available CPUs and a 64 MiB budget for concurrent timing buffers. A larger replay runs alone. `-j 1` is serial; `-j N` sets a limit up to 16. The same seed gives the same report across worker counts.
+
+### Replay performance on Apple Silicon
+
+On one M4 Max, the median wall time for 1,327 synthetic tasks fell from **243.8 ms in 3.6.0 to 47.4 ms in 3.7.0** (16 paired rounds, 480 draws per task, 9% stress). Peak RSS rose from 45.8 to 51.7 MiB. On 1,139 fresh tasks under heavier load, the median paired time reduction was 62% over 24 rounds.
+
+These figures measure **Superfine running the simulation**, not model latency or speed relative to Hyperfine. Neither comparison showed a clear gain with one worker. [Release measurements and reproducibility checks](https://github.com/Supersynergy/superfine/releases/tag/v3.7.0)
+
+### Tune the worker limit on your machine
+
+`supertune` is an alias for `search`. This example tests four limits against a one-worker baseline on a larger replay of the small fixture:
+
+```sh
+superfine supertune --check --param 'jobs=1,auto,4,8' --confirm 20 \
+  'superfine simulate docs/examples/replay.json --runs docs/examples/replay.jsonl --samples 50000 --stress-pct 10 --seed 1 --jobs {jobs} --json'
+```
+
+The first value is the baseline. The candidate must match its stdout and win fresh timing rounds. No confirmed improvement means a nonzero exit. Superfine leaves your settings unchanged. Use [separate training and holdout inputs](docs/ranking.md#simulate-workflows-before-paying-for-them) before choosing a limit for real workloads.
+
+## Evaluate agents and search results
+
+### If you already have results
+
+```sh
+superfine agent-tune docs/examples/agent-runs.jsonl
+superfine agent-tune docs/examples/outcomes.jsonl --manifest --goal-check reflection
+```
+
+The cheapest setup fails one of two training tasks. `small-checked` passes both and the separate holdout task. Add `--baseline NAME` to require evidence that switching beats your current setup.
+
+![The small setup fails one task. The checked setup passes both at $0.059 versus $0.400 for the large setup.](docs/assets/agent-tune.svg)
+
+The second example rejects `sent-only`: it sent a request but did not prove the outcome. `--manifest` requires six boolean checks. Repeat `--goal-check NAME` to require your own. A missing check is an input error; a false check fails the run. **You supply the checks.** Superfine does not verify the underlying evidence. [Input format and selection rules](docs/ranking.md#agent-configurations)
+
+### If you need to run the experiment
+
+```sh
 superfine tournament docs/examples/tournament/plan.json -o runs.jsonl --objective tokens
 ```
 
-- **Fewer runs.** This example takes 56 runs instead of 120. Everything already measured is kept, so you can stop and continue.
-- **Fewer lucky winners.** "Unclear" keeps your current setup. With eight equally good setups, taking the lowest average switched for no reason in 142 of 200 simulated trials; the tournament never did. In return it misses more real gains. [Numbers and script →](docs/benchmarks/false-winners/README.md)
-- **It can learn.** A command of your choice proposes new setups from the failures, and `--learn` remembers the champion.
-- **Works with results you have.** `superfine import` reads promptfoo exports and Inspect logs.
+The demo uses local shell scripts, not a model. Five setups compete on 24 tasks. Weak setups drop out early, so the demo takes **56 runs instead of 120**. On the 16 tasks kept for the final, `lean` matches `careful` on passes and uses 54.7% fewer tokens by median paired change.
 
-[Seven examples to copy →](docs/examples/README.md) · [Plans, budgets and the learning loop →](docs/ranking.md#tournaments) · [Example for Claude Code →](docs/examples/tournament/claude.plan.json)
+![Two setups leave after two tasks, another after four. The finalist faces the baseline on 16 unseen tasks.](docs/assets/tournament.gif)
 
-## Twelve inputs, one process
+Use a new output file for a new experiment. Rerun the same command to resume. Real plans execute commands and can spend money. Inspect them first with `--dry-run`, then set `--max-runs` or `--budget-usd`. [Plan format](docs/ranking.md#tournaments) · [Remember the winner](docs/ranking.md#a-loop-that-learns) · [When tournaments miss improvements](docs/benchmarks/false-winners/README.md)
 
-`batch` passes input items as separate arguments, without a shell. Before you adopt a faster invocation, use `--verify` to check that its stdout matches twelve individual calls byte for byte.
-
-```sh
-lookup='git show --no-patch --format=%H --no-walk=unsorted'
-git rev-list --max-count=12 HEAD | superfine batch --input - --verify "$lookup"
-```
-
-Verification runs both strategies. Once you trust this command and input format, omit `--verify` to run only the grouped lookup:
-
-```sh
-git rev-list --max-count=12 HEAD | superfine batch --input - "$lookup"
-```
-
-![Measured time for Git, ripgrep and jq: twelve separate invocations compared with one grouped invocation](docs/assets/batching.svg)
-
-Twelve paired rounds per workload on one Apple Silicon host. The gains come from **starting fewer processes**, not changes to Git, ripgrep or jq. [See the intervals, export results and raw samples →](docs/benchmarks/README.md)
-
-## Choose a measurement
-
-| Question | Command |
-| --- | --- |
-| How long does a command take? | [`superfine 'git status --short'`](docs/reference/commands.md) |
-| Which version is faster? | [`superfine race --git -r 24 --save run.json 'git --version'`](docs/methods.md#compare-revisions) |
-| Which revision first got slower? | [`superfine compare base.json v1.json v2.json v3.json`](docs/methods.md#compare-revisions) |
-| Is the new build slower? | [`superfine compare before.json after.json --fail-on-regression`](docs/methods.md#compare-revisions) |
-| How long does a user wait inside a session? | [`superfine session --input requests.txt 'cat'`](docs/methods.md#sessions-and-http) |
-| Are the responses successful? | [`superfine http --jobs 2 -r 6 http://localhost:8080/health`](docs/methods.md#sessions-and-http) |
-| Where does a process or agent lose time before it acts? | [`superfine phases -r 5 --tree 'git status --short'`](docs/methods.md#phases-of-a-process) |
-| Which options make it faster? | [`superfine search --param 'j=1,4' 'rg -j {j} fn src'`](docs/methods.md#search-for-faster-options) |
-| Which agent setup is better on my tasks? | [`superfine tournament plan.json -o runs.jsonl`](docs/ranking.md#tournaments) |
-| Which order of agents pays off, judged from runs I have? | [`superfine simulate flow.json --runs runs.jsonl --checkpoints 100,500`](docs/ranking.md#simulate-workflows-before-paying-for-them) |
-| Which setup for which kind of task? | [`superfine board suite.json`](docs/ranking.md#compare-across-task-categories) |
-| Which endpoint is faster? | [`superfine http -r 12 --warmup 1 --compressed https://a.example/ https://b.example/`](docs/methods.md#sessions-and-http) |
-| Can a long run resume after a failure? | [`superfine sweep --to 20 --key demo-v1 --out trials.jsonl 'echo {n}'`](docs/methods.md#resumable-sweeps) |
-| Can my agent inspect a report? | [`superfine mcp run.json`](docs/methods.md#reports-and-agents) |
-
-## Compare endpoints and tools
-
-Pass two to eight URLs and Superfine requests them in balanced rounds. Each endpoint gets median, p95 and time to first byte, plus a paired verdict against the first one:
-
-```sh
-superfine http -r 12 --warmup 1 --compressed http://localhost:8080/old http://localhost:8080/new
-```
-
-To compare tools written in different languages, list them in a manifest. [Tool bench](docs/benchmarks/tool-bench/README.md) checks each command's output before timing it.
-
-## From launch to the first action
-
-`phases` shows when a process is created, prints, reaches your marks and exits. Next to each step it reports CPU time, so you can tell computing from waiting. `search` then tries options and repeats the winner's gain in fresh rounds.
-
-```sh
-superfine phases -r 5 --tty --until first_text --tree 'claude'
-superfine phases -r 3 --agent claude "claude -p 'Read note.txt' --allowedTools Read --output-format stream-json --verbose"
-superfine search --check --param 'j=1,2,4' 'rg --sort path -j {j} fn src'
-```
-
-The second command runs a real agent three times and uses your quota. For large option spaces, `superfine init` installs Rustuna in its own environment; GEPA, DSPy and Opik are available the same way. The `optuna` name remains a compatibility alias backed by Rustuna, including a small `import optuna` facade for core study/trial APIs. [Details →](docs/methods.md#optional-engines)
-
-## Speed with a quality floor
-
-Run this example from the repository root. The fast candidate drops a relevant result. The slower one retrieves both and passes a separate holdout.
+### If you are tuning a search engine
 
 ```sh
 superfine score docs/examples/rankings.jsonl
 superfine tune docs/examples/rankings.jsonl --min-recall 1 --min-ndcg 0.9
 ```
 
-`agent-tune` does the same for coding agents. Give it one line per finished task with pass or fail, time, tokens and cost. In this synthetic example the cheapest setup fails one of two tasks. The next cheapest passes both and is then checked on a third:
+`quick` returns only half the relevant results in training. `ranked` takes longer but clears both quality thresholds and passes a separate query. [How to read precision, recall and nDCG](docs/ranking.md#how-to-read-the-scores)
+
+## Catch regressions in CI
+
+Save a baseline. This example measures the CLI's own startup. Replace the quoted command with your workload.
 
 ```sh
-superfine agent-tune docs/examples/agent-runs.jsonl
+superfine race -r 32 --save before.json 'superfine --version'
 ```
 
-For hard outcome requirements, add a boolean `checks` object to each row. Use
-`--goal-check NAME` repeatedly, or `--will-hierarchy` for `metawill` (user need),
-`priority` (conflicting preferences resolved as agreed), `outcome` and `boundaries`.
-`--manifest` includes these four plus `action` and `proof`: taking a step is not
-proof of its effect. Use independent checks; Superfine evaluates supplied labels,
-not the underlying evidence. Optional `--goal-check reflection` checks completion
-of a requested reflection, never a person's state. Missing required keys are errors;
-false vetoes the run even if accepted. These modes require a 100% pass rate.
+After changing the build, repeat that command with `--save after.json`. Keep the machine, inputs, command and warmup unchanged. `--save` never overwrites a report.
 
 ```sh
-superfine agent-tune docs/examples/outcomes.jsonl --manifest --goal-check reflection --json
+superfine compare before.json after.json --fail-on-regression
 ```
 
-![agent-tune on a synthetic example: large is beaten on cost, tokens and time, small fails a task, small-checked is picked and passes the holdout](docs/assets/agent-tune.svg)
+The gate exits nonzero for both a slowdown and inconclusive evidence. Add up to 64 candidate reports in chronological order to find the first supported regression. Each is compared with the same baseline. [How saved reports differ from paired races](docs/methods.md#compare-revisions)
 
-Add `--baseline NAME` to accept a setup only if it measurably beats the one you use today.
+## Command guide
 
-[Fields, limits and objectives →](docs/ranking.md#agent-configurations)
+| I want to… | Command and guide |
+| --- | --- |
+| Compare equivalent commands or builds | [`race`](docs/methods.md#two-ways-to-time-a-command) · [`compare`](docs/methods.md#compare-revisions) |
+| Locate startup delays, first output and custom milestones | [`phases`](docs/methods.md#phases-of-a-process) |
+| Measure replies in one process or compare up to eight GET endpoints | [`session` · `http`](docs/methods.md#sessions-and-http) |
+| Group arguments safely or resume an interrupted range | [`batch`](docs/methods.md#group-inputs-without-a-shell) · [`sweep`](docs/methods.md#resumable-sweeps) |
+| Find faster flags and confirm the gain | [`search`](docs/methods.md#search-for-faster-options) (alias `supertune`) |
+| Evaluate ranked results against relevance judgments | [`score`](docs/ranking.md#how-to-read-the-scores) · [`tune`](docs/ranking.md#selection) |
+| Read promptfoo, Inspect, Harbor or SynergyCoder results | [`import`](docs/ranking.md#results-of-other-harnesses) |
+| Analyze saved agent runs or run a competition | [`agent-tune`](docs/ranking.md#agent-configurations) · [`tournament`](docs/ranking.md#tournaments) |
+| Replay strategies or choose a setup per task category | [`simulate`](docs/ranking.md#simulate-workflows-before-paying-for-them) · [`board`](docs/ranking.md#compare-across-task-categories) |
+| Set up or use optional Rustuna, GEPA, DSPy and Opik environments | [`init` · `with`](docs/methods.md#optional-engines) |
+| Give an MCP client read-only access to one saved report | [`mcp`](docs/methods.md#reports-and-agents) |
 
-Supply your own judgments and rankings, or [run a trusted adapter](docs/ranking.md#selection). The optimizer chooses among explicit configurations. A holdout failure blocks the choice instead of silently substituting another candidate.
-
-## Large sweeps
+<details>
+<summary>Example: replace twelve Git processes with one</summary>
 
 ```sh
-superfine -r 2 -P n 1 32 --export-json timings.json 'echo {n}'
+git rev-list --max-count=12 HEAD | superfine batch --input - --verify 'git show --no-patch --format=%H --no-walk=unsorted'
 ```
 
-A regular JSON file stays readable after each completed command. Superfine appends the new result and replaces the closing delimiters instead of reformatting every prior result. For interruption and recovery, use [a keyed sweep](docs/methods.md#resumable-sweeps).
+`--verify` runs the separate calls and the grouped call, then checks stdout byte for byte. Omit it only after confirming that grouping preserves the result. [Measurements for Git, ripgrep and jq](docs/benchmarks/README.md)
 
----
+</details>
 
-Superfine is a Rust fork of [Hyperfine](https://github.com/sharkdp/hyperfine) by David Peter and contributors. Classic exports retain schema 2. New reports use `superfine/3`. [Changelog](docs/CHANGELOG.md) · [MIT or Apache 2.0](LICENSE) · [Upstream citation](docs/reference/upstream.cff)
+Classic `--export-json-lines` writes one result at a time. **Reusing a path erases the previous contents at startup.** To resume, use `sweep --resume` with a key that identifies the same inputs and program version.
+
+[More examples](docs/examples/README.md) · [Classic options](docs/reference/commands.md) · [Measurement methods](docs/methods.md) · [Changelog](docs/CHANGELOG.md)
+
+Superfine is a fork of [Hyperfine](https://github.com/sharkdp/hyperfine) by David Peter and contributors. [MIT or Apache 2.0](LICENSE) · [Upstream citation](docs/reference/upstream.cff)

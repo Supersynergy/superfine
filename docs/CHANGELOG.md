@@ -1,5 +1,7 @@
 # Unreleased
 
+- The English and German READMEs now compare Superfine 3.7.0 with Hyperfine 2.0.0, link to each release archive and walk through seeded replay, worker tuning and agent evaluation.
+
 # Superfine 3.7.0
 
 - `simulate` schedules independent workflows and stress cases concurrently for larger runs. `--jobs auto` respects CPU and timing-buffer limits. Use `--jobs 1` for serial replay or set a limit up to 16.
